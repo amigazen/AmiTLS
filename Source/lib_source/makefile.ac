@@ -1,0 +1,167 @@
+#
+# makefile.ac - amitls.library built with AC and Mbed TLS (GNU make)
+#
+# The alternative to the VBCC + BearSSL build (smakefile): the same library
+# interface and LVOs, with Mbed TLS 4 (TLS 1.2 and 1.3) as the TLS engine.
+#
+#   AmigaOS:   make -f makefile.ac [CPU=68000]    (GNU make 3.81 or later)
+#              Needs AC, A68k and ALink.  ACDIR: is AC's source tree
+#              (github/TCC/src/ac: the compiler is ACDIR:src/ac and its
+#              runtime sources are in ACDIR:src/crt).  NDK headers come from
+#              INCLUDE: and the Roadshow SDK headers from NETINCLUDE:.
+#
+#   Host:      make -f makefile.ac HOST=1 [CPU=68000]
+#              Cross build with the host AC, A68k and alink from
+#              github/TCC/src/ac (make mac host-tools there first) and the
+#              NDK in ../../../../NDK/NDK3.2R4; override ACDIR= and NDK=.
+#
+# Targets:  all (default), clean, vendor (host only: re-copy Mbed TLS from
+#           MBEDTLS=<checkout> with mbedtls_port/vendor_mbedtls.py).
+#
+# Mbed TLS lives in third_party/mbedtls (vendored; see its VERSION file).
+# Its configuration is mbedtls_port/config-amitls.h and
+# crypto-config-amitls.h; the object list is mbedtls_port/mbedtls_sources.mk.
+#
+
+CPU    ?= 68020
+OBJDIR := obj-ac$(CPU)
+# Kept apart from the VBCC build's amitls.library in this directory.
+TARGET := $(OBJDIR)/amitls.library
+
+ifeq ($(HOST),)
+# ---- AmigaOS (AmigaDOS commands) -------------------------------------
+ACDIR  ?= ACDIR:
+AC     ?= $(ACDIR)src/ac
+AS      = A68k
+LD      = ALink
+NETINC ?= NETINCLUDE:
+AMIGALIB ?= LIB:amiga.lib
+SYSINC :=
+RM      = delete quiet
+MKDIR   = makedir
+else
+# ---- host cross build --------------------------------------------------
+ACDIR  ?= ../../../TCC/src/ac/
+NDK    ?= ../../../../NDK/NDK3.2R4
+AC     ?= $(ACDIR)AC
+AS      = $(ACDIR)build/host-tools/A68k
+LD      = $(ACDIR)build/host-tools/alink
+NETINC ?= $(NDK)/SANA+RoadshowTCP-IP/netinclude
+AMIGALIB ?= $(NDK)/lib/amiga.lib
+# AC searches its own include/ and the NDK by itself only on the Amiga
+SYSINC := -I$(ACDIR)src/include -I$(NDK)/Include_H
+RM      = rm -f
+MKDIR   = mkdir -p
+endif
+
+CRTDIR := $(ACDIR)src/crt
+MBDIR  := third_party/mbedtls
+
+include mbedtls_port/mbedtls_sources.mk
+
+ifeq ($(CPU),68000)
+CPUFLAG :=
+else
+CPUFLAG := -cpu=$(CPU)
+endif
+
+# -code=far: the library is far over 32K, so calls use jsr (SAS/C CODE=FAR).
+ACFLAGS = -q -c -code=far $(CPUFLAG) \
+          -DATLS_ENGINE_MBEDTLS -DATLS_BUILD_CPU=$(CPU)
+
+# Wrapper and port: library headers first, then the NDK and Roadshow SDK.
+WRAPINC = -I. -Imbedtls_port -I../include -Inetinclude: -Itlsinclude: $(SYSINC) -I$(NETINC)
+
+# Mbed TLS: the config overlay (mbedtls_port/inc) must come before the
+# Mbed TLS include directories.
+MBINC = -Imbedtls_port/inc -Imbedtls_port $(SYSINC) \
+        -I$(MBDIR)/include -I$(MBDIR)/library \
+        -I$(MBDIR)/tf-psa-crypto/include \
+        -I$(MBDIR)/tf-psa-crypto/core \
+        -I$(MBDIR)/tf-psa-crypto/drivers/builtin/include \
+        -I$(MBDIR)/tf-psa-crypto/drivers/builtin/src \
+        -I$(MBDIR)/tf-psa-crypto/drivers/pqcp/include \
+        -I$(MBDIR)/tf-psa-crypto/dispatch \
+        -I$(MBDIR)/tf-psa-crypto/extras \
+        -I$(MBDIR)/tf-psa-crypto/platform \
+        -I$(MBDIR)/tf-psa-crypto/utilities
+
+# StartUp.o must be first: LibStart (moveq #-1,d0; rts) is the entry point.
+WRAP_OBJS = $(OBJDIR)/StartUp.o $(OBJDIR)/LibInit.o $(OBJDIR)/libbases.o \
+            $(OBJDIR)/amitls_funcs.o $(OBJDIR)/atls_alloc.o \
+            $(OBJDIR)/atls_error.o $(OBJDIR)/atls_task.o \
+            $(OBJDIR)/atls_socket.o
+
+PORT_OBJS = $(OBJDIR)/atls_mbedtls.o $(OBJDIR)/atls_mbedtls_trust.o \
+            $(OBJDIR)/atls_mbedtls_platform.o $(OBJDIR)/atls_mbedtls_libc.o \
+            $(OBJDIR)/atls_stack.o
+
+# AC runtime helpers (32/64-bit arithmetic, memcpy & co, switch dispatch),
+# assembled from AC's sources and searched as libraries; then amiga.lib
+# (NewList).
+RT_OBJS = $(OBJDIR)/ac_lmath.o $(OBJDIR)/ac_llmath.o \
+          $(OBJDIR)/ac_string.o $(OBJDIR)/ac_cswitch.o
+
+WITHFILE = $(OBJDIR)/amitls.with
+
+vpath %.c . mbedtls_port $(MBEDTLS_SRCDIRS)
+
+.PHONY: all clean vendor
+
+all: $(TARGET)
+
+$(OBJDIR):
+	$(MKDIR) $(OBJDIR)
+
+$(WRAP_OBJS): | $(OBJDIR)
+$(PORT_OBJS): | $(OBJDIR)
+$(RT_OBJS): | $(OBJDIR)
+$(MBEDTLS_OBJS): | $(OBJDIR)
+
+$(WRAP_OBJS): $(OBJDIR)/%.o: %.c
+	$(AC) $(ACFLAGS) $(WRAPINC) -o $(OBJDIR)/$*.s $<
+	$(AS) -q0 -o$@ $(OBJDIR)/$*.s
+
+$(OBJDIR)/atls_mbedtls.o $(OBJDIR)/atls_mbedtls_trust.o \
+$(OBJDIR)/atls_mbedtls_platform.o \
+$(OBJDIR)/atls_mbedtls_libc.o: $(OBJDIR)/%.o: mbedtls_port/%.c \
+		mbedtls_port/atls_mbedtls.h
+	$(AC) $(ACFLAGS) $(MBINC) $(WRAPINC) -o $(OBJDIR)/$*.s $<
+	$(AS) -q0 -o$@ $(OBJDIR)/$*.s
+
+$(OBJDIR)/atls_stack.o: mbedtls_port/atls_stack.s
+	$(AS) -q0 -o$@ mbedtls_port/atls_stack.s
+
+$(RT_OBJS): $(OBJDIR)/%.o: $(CRTDIR)/%.s
+	$(AS) -q0 -o$@ $<
+
+$(MBEDTLS_OBJS): $(OBJDIR)/%.o: %.c mbedtls_port/config-amitls.h \
+		mbedtls_port/crypto-config-amitls.h
+	$(AC) $(ACFLAGS) $(MBINC) -o $(OBJDIR)/$*.s $<
+	$(AS) -q0 -o$@ $(OBJDIR)/$*.s
+
+define nl
+
+
+endef
+
+# ALink reads its arguments from a WITH file, one per line (the object list
+# is far too long for an AmigaDOS command line).  Plain echo works in both
+# AmigaDOS and sh.
+$(TARGET): $(WRAP_OBJS) $(PORT_OBJS) $(MBEDTLS_OBJS) $(RT_OBJS)
+	echo FROM >$(WITHFILE)
+	$(foreach o,$(WRAP_OBJS) $(PORT_OBJS) $(MBEDTLS_OBJS),echo $(o) >>$(WITHFILE)$(nl))
+	echo LIBRARY >>$(WITHFILE)
+	$(foreach o,$(RT_OBJS) $(AMIGALIB),echo $(o) >>$(WITHFILE)$(nl))
+	echo "TO $@" >>$(WITHFILE)
+	echo NODEBUG >>$(WITHFILE)
+	$(LD) WITH $(WITHFILE)
+
+clean:
+	-$(RM) $(OBJDIR)/*.o $(OBJDIR)/*.s $(WITHFILE) $(TARGET)
+
+ifneq ($(HOST),)
+MBEDTLS ?= ../../../../mbedtls
+vendor:
+	python3 mbedtls_port/vendor_mbedtls.py $(MBEDTLS)
+endif

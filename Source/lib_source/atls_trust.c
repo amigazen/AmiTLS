@@ -68,7 +68,7 @@ atls_trust_free_store(struct AtlsTrustStore *store)
     if (store->ts_Anchors != NULL) {
         for (i = 0; i < store->ts_Count; i++) {
             if (store->ts_Anchors[i].dn.data != NULL) {
-                FreeMem((APTR)store->ts_Anchors[i].dn.data, 0);
+                FreeVec((APTR)store->ts_Anchors[i].dn.data);
             }
             if (store->ts_Anchors[i].pkey.key_type == BR_KEYTYPE_RSA) {
                 if (store->ts_Anchors[i].pkey.key.rsa.n != NULL) {
@@ -125,7 +125,7 @@ atls_trust_global_clear(struct AmiTlsBase *base)
     store = (struct AtlsTrustStore *)base->atb_SharedTrust;
     base->atb_SharedTrust = NULL;
     if (base->atb_SharedTrustPath != NULL) {
-        FreeMem(base->atb_SharedTrustPath, 0);
+        FreeVec(base->atb_SharedTrustPath);
         base->atb_SharedTrustPath = NULL;
     }
     ReleaseSemaphore(&base->atb_GlobalSema);
@@ -152,7 +152,7 @@ atls_dn_append(void *ctx, const void *buf, size_t len)
         while (acc->da_Cap < need) {
             acc->da_Cap *= 2;
         }
-        nb = (UBYTE *)AllocMem(acc->da_Cap, MEMF_CLEAR);
+        nb = (UBYTE *)AllocVec(acc->da_Cap, MEMF_CLEAR);
         if (nb == NULL) {
             return;
         }
@@ -160,7 +160,7 @@ atls_dn_append(void *ctx, const void *buf, size_t len)
             nb[i] = acc->da_Buf[i];
         }
         if (acc->da_Buf != NULL) {
-            FreeMem(acc->da_Buf, 0);
+            FreeVec(acc->da_Buf);
         }
         acc->da_Buf = nb;
     }
@@ -271,14 +271,14 @@ atls_trust_add_der(struct AtlsTrustStore *store, const UBYTE *der, ULONG der_len
     br_x509_decoder_push(&dec, der, (size_t)der_len);
     if (!dec.decoded) {
         if (acc.da_Buf != NULL) {
-            FreeMem(acc.da_Buf, 0);
+            FreeVec(acc.da_Buf);
         }
         return ERROR_TLS_PROTOCOL;
     }
     pk = br_x509_decoder_get_pkey(&dec);
     if (pk == NULL || acc.da_Len == 0) {
         if (acc.da_Buf != NULL) {
-            FreeMem(acc.da_Buf, 0);
+            FreeVec(acc.da_Buf);
         }
         return ERROR_TLS_PROTOCOL;
     }
@@ -286,7 +286,7 @@ atls_trust_add_der(struct AtlsTrustStore *store, const UBYTE *der, ULONG der_len
     key_buf = (UBYTE *)AllocMem(ATLS_TRUST_KEY_BUF, MEMF_CLEAR);
     if (key_buf == NULL) {
         if (acc.da_Buf != NULL) {
-            FreeMem(acc.da_Buf, 0);
+            FreeVec(acc.da_Buf);
         }
         return ERROR_TLS_OUT_OF_MEMORY;
     }
@@ -297,7 +297,7 @@ atls_trust_add_der(struct AtlsTrustStore *store, const UBYTE *der, ULONG der_len
     if (!atls_trust_copy_pkey(ta, key_buf, ATLS_TRUST_KEY_BUF, pk, &key_len)) {
         FreeMem(key_buf, ATLS_TRUST_KEY_BUF);
         if (acc.da_Buf != NULL) {
-            FreeMem(acc.da_Buf, 0);
+            FreeVec(acc.da_Buf);
         }
         return ERROR_TLS_PROTOCOL;
     }
@@ -345,7 +345,7 @@ atls_b64_decode(const char *in, ULONG in_len, UBYTE **out_der, ULONG *out_len)
         return ERROR_TLS_INVALID_HANDLE;
     }
     cap = (in_len / 4) * 3 + 8;
-    der = (UBYTE *)AllocMem(cap, MEMF_CLEAR);
+    der = (UBYTE *)AllocVec(cap, MEMF_CLEAR);
     if (der == NULL) {
         return ERROR_TLS_OUT_OF_MEMORY;
     }
@@ -362,7 +362,7 @@ atls_b64_decode(const char *in, ULONG in_len, UBYTE **out_der, ULONG *out_len)
         }
         v = atls_b64_val(c);
         if (v < 0) {
-            FreeMem(der, 0);
+            FreeVec(der);
             return ERROR_TLS_PROTOCOL;
         }
         val = (val << 6) | (ULONG)v;
@@ -371,13 +371,13 @@ atls_b64_decode(const char *in, ULONG in_len, UBYTE **out_der, ULONG *out_len)
             bits -= 8;
             der[o++] = (UBYTE)((val >> bits) & 0xFF);
             if (o >= cap) {
-                FreeMem(der, 0);
+                FreeVec(der);
                 return ERROR_TLS_OUT_OF_MEMORY;
             }
         }
     }
     if (o == 0) {
-        FreeMem(der, 0);
+        FreeVec(der);
         return ERROR_TLS_PROTOCOL;
     }
     *out_der = der;
@@ -422,7 +422,7 @@ atls_trust_parse_pem(struct AtlsTrustStore *store, const char *pem, ULONG pem_le
             rc = atls_trust_add_der(store, der, der_len);
         }
         if (der != NULL) {
-            FreeMem(der, der_len);
+            FreeVec(der);
         }
         i = end + 25;
     }
@@ -458,7 +458,7 @@ atls_trust_load_file(struct AtlsTrustStore *store, STRPTR path)
         return ERROR_TLS_IO;
     }
     cap = ATLS_TRUST_READ_CHUNK;
-    buf = (char *)AllocMem(cap + 1, MEMF_CLEAR);
+    buf = (char *)AllocVec(cap + 1, MEMF_CLEAR);
     if (buf == NULL) {
         Close(fh);
         return ERROR_TLS_OUT_OF_MEMORY;
@@ -472,24 +472,24 @@ atls_trust_load_file(struct AtlsTrustStore *store, STRPTR path)
             }
             if ((cap + grow) > ATLS_TRUST_MAX_FILE) {
                 Close(fh);
-                FreeMem(buf, 0);
+                FreeVec(buf);
                 return ERROR_TLS_IO;
             }
-            nbuf = (char *)AllocMem(cap + grow + 1, MEMF_CLEAR);
+            nbuf = (char *)AllocVec(cap + grow + 1, MEMF_CLEAR);
             if (nbuf == NULL) {
                 Close(fh);
-                FreeMem(buf, 0);
+                FreeVec(buf);
                 return ERROR_TLS_OUT_OF_MEMORY;
             }
             memcpy(nbuf, buf, total);
-            FreeMem(buf, 0);
+            FreeVec(buf);
             buf = nbuf;
             cap += grow;
         }
         n = Read(fh, buf + total, (LONG)(cap - total));
         if (n < 0) {
             Close(fh);
-            FreeMem(buf, 0);
+            FreeVec(buf);
             return ERROR_TLS_IO;
         }
         if (n == 0) {
@@ -499,7 +499,7 @@ atls_trust_load_file(struct AtlsTrustStore *store, STRPTR path)
     }
     Close(fh);
     if (total == 0) {
-        FreeMem(buf, 0);
+        FreeVec(buf);
         return ERROR_TLS_IO;
     }
     if (total >= 3
@@ -511,7 +511,7 @@ atls_trust_load_file(struct AtlsTrustStore *store, STRPTR path)
         buf[total] = '\0';
     }
     rc = atls_trust_parse_pem(store, buf, total);
-    FreeMem(buf, 0);
+    FreeVec(buf);
     if (store->ts_Count == 0) {
         return (rc != 0) ? rc : ERROR_TLS_PROTOCOL;
     }
@@ -540,7 +540,7 @@ atls_trust_global_ensure(STRPTR path)
         TlsBase->atb_SharedTrust = NULL;
     }
     if (TlsBase->atb_SharedTrustPath != NULL) {
-        FreeMem(TlsBase->atb_SharedTrustPath, 0);
+        FreeVec(TlsBase->atb_SharedTrustPath);
         TlsBase->atb_SharedTrustPath = NULL;
     }
     store = (struct AtlsTrustStore *)AllocMem(sizeof(*store), MEMF_CLEAR);
@@ -553,7 +553,7 @@ atls_trust_global_ensure(STRPTR path)
     store->ts_LoadError = rc;
     if (rc == 0) {
         TlsBase->atb_SharedTrust = (APTR)store;
-        TlsBase->atb_SharedTrustPath = (STRPTR)AllocMem(
+        TlsBase->atb_SharedTrustPath = (STRPTR)AllocVec(
             (ULONG)(strlen((const char *)path) + 1), MEMF_CLEAR);
         if (TlsBase->atb_SharedTrustPath != NULL) {
             strcpy((char *)TlsBase->atb_SharedTrustPath, (const char *)path);

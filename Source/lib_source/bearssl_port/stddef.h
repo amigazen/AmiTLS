@@ -13,7 +13,7 @@
 #endif
 
 #if (defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)) \
-    || defined(__VBCC__)
+    || defined(__VBCC__) || defined(__AC__)
 
 #ifndef size_t
 typedef unsigned long size_t;

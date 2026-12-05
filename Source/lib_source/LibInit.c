@@ -114,6 +114,9 @@ L_CloseLibs(VOID)
     }
     TlsBase->atb_SocketOpenCount = 0;
 
+    /* Engine state (shared trust store, crypto) before dos.library goes. */
+    atls_engine_expunge(TlsBase);
+
     if (TlsBase->atb_DOSBase != NULL) {
         CloseLibrary(TlsBase->atb_DOSBase);
         TlsBase->atb_DOSBase = NULL;

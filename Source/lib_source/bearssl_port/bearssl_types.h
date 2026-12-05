@@ -28,6 +28,25 @@
 #define int64_t AtlsS64
 #endif
 
+#elif defined(__AC__)
+
+/*
+ * AC 4.0: intN_t / uintN_t / intptr_t are keywords (see SearchKW.c).
+ * Only supply limits if <stdint.h> was not already included.
+ */
+#ifndef UINT8_MAX
+#define UINT8_MAX   255U
+#endif
+#ifndef UINT16_MAX
+#define UINT16_MAX  65535U
+#endif
+#ifndef UINT32_MAX
+#define UINT32_MAX  0xFFFFFFFFUL
+#endif
+#ifndef UINT64_MAX
+#define UINT64_MAX  0xFFFFFFFFFFFFFFFFULL
+#endif
+
 #elif (defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)) \
     || defined(__VBCC__)
 

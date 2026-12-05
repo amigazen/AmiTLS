@@ -23,6 +23,7 @@
 #include "private/atls_build.h"
 #include "compiler.h"
 #include "amitls_funcs.h"
+#include "private/atls_internal.h"
 
 extern ULONG L_OpenLibs(struct AmiTlsBase *base);
 extern VOID L_CloseLibs(VOID);
@@ -137,6 +138,11 @@ struct AmiTlsBase * __ASM__ __SAVE_DS__ InitLib(
     InitSemaphore(&base->atb_GlobalSema);
     InitSemaphore(&base->atb_TaskSema);
 
+    if (atls_engine_libinit(base) != 0) {
+        L_CloseLibs();
+        return (struct AmiTlsBase *)NULL;
+    }
+
     return base;
 }
 
@@ -166,6 +172,40 @@ BPTR __ASM__ __SAVE_DS__ CloseLib(__REG__(a6, struct AmiTlsBase *base))
     return 0;
 }
 
+/*
+ * Exec calls Expunge (and Close) under its own Forbid, which a Wait would
+ * break: another task could then OpenLibrary() the half-freed base.  So
+ * only AttemptSemaphore here, never ObtainSemaphore.  TRUE (leave the
+ * library loaded, LIBF_DELEXP set) while a lock is held or a TlsConnection
+ * is still alive: a client still in the library must keep its code.
+ * Task records left by clients that never called TlsTaskDetach() are freed.
+ */
+static BOOL
+atls_expunge_blocked(struct AmiTlsBase *base)
+{
+    struct Node *node;
+    BOOL busy;
+
+    if (!AttemptSemaphore(&base->atb_TaskSema)) {
+        return TRUE;
+    }
+    busy = (BOOL)(base->atb_ConnCount != 0);
+    if (!busy) {
+        while ((node = RemHead(&base->atb_TaskList)) != NULL) {
+            FreeMem(node, sizeof(struct TlsTaskState));
+        }
+    }
+    ReleaseSemaphore(&base->atb_TaskSema);
+    if (busy) {
+        return TRUE;
+    }
+    if (!AttemptSemaphore(&base->atb_GlobalSema)) {
+        return TRUE;
+    }
+    ReleaseSemaphore(&base->atb_GlobalSema);
+    return atls_engine_busy(base);
+}
+
 #ifdef __VBCC__
 SEGLISTPTR __ASM__ __SAVE_DS__ ExpungeLib(__REG__(a6, struct AmiTlsBase *base))
 #else
@@ -174,7 +214,7 @@ BPTR __ASM__ __SAVE_DS__ ExpungeLib(__REG__(a6, struct AmiTlsBase *base))
 {
     SEGLISTPTR seg;
 
-    if (base->atb_LibNode.lib_OpenCnt != 0) {
+    if (base->atb_LibNode.lib_OpenCnt != 0 || atls_expunge_blocked(base)) {
         base->atb_LibNode.lib_Flags |= LIBF_DELEXP;
         return 0;
     }

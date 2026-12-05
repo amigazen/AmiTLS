@@ -68,7 +68,7 @@ atls_task_apply_io(struct TlsTaskState *tts)
     }
     SocketBase = tts->tts_SocketBase;
     atls_sock_set_errno_ptr(tts->tts_ErrnoPtr);
-    atls_sock_configure_errno(tts->tts_ErrnoPtr);
+    atls_sock_configure_errno_on(tts->tts_SocketBase, tts->tts_ErrnoPtr);
 }
 
 LONG

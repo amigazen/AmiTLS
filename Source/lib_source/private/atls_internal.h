@@ -67,7 +67,7 @@ struct TlsConnection
     LONG                tc_CertVerifyResult;
     LONG                tc_LastBrErr;
     BOOL                tc_OwnsContext;
-    struct AtlsBearSslState *tc_Br;
+    struct AtlsEngineState *tc_Engine;
 };
 
 extern struct AmiTlsBase *TlsBase;
@@ -92,14 +92,29 @@ LONG atls_task_attach(struct AmiTlsBase *base, struct Library *socket_base,
     APTR errno_ptr);
 VOID atls_task_detach(struct AmiTlsBase *base);
 
-LONG atls_bearssl_attach(struct TlsConnection *conn, LONG sock, STRPTR hostname,
+LONG atls_engine_attach(struct TlsConnection *conn, LONG sock, STRPTR hostname,
     ULONG verify_mode);
-LONG atls_bearssl_handshake(struct TlsConnection *conn, ULONG timeout_secs);
-LONG atls_bearssl_read(struct TlsConnection *conn, APTR buf, ULONG len,
+LONG atls_engine_handshake(struct TlsConnection *conn, ULONG timeout_secs);
+LONG atls_engine_read(struct TlsConnection *conn, APTR buf, ULONG len,
     ULONG timeout_secs);
-LONG atls_bearssl_write(struct TlsConnection *conn, APTR buf, ULONG len);
-ULONG atls_bearssl_pending(struct TlsConnection *conn);
-LONG atls_bearssl_shutdown(struct TlsConnection *conn);
-VOID atls_bearssl_dispose(struct TlsConnection *conn);
+LONG atls_engine_write(struct TlsConnection *conn, APTR buf, ULONG len);
+ULONG atls_engine_pending(struct TlsConnection *conn);
+LONG atls_engine_shutdown(struct TlsConnection *conn);
+VOID atls_engine_dispose(struct TlsConnection *conn);
+
+/*
+ * TLS engine backend (atls_bearssl.c for the VBCC build, atls_mbedtls.c for
+ * the AC + Mbed TLS build).  libinit runs once from InitLib after the base
+ * semaphores exist; expunge runs from L_CloseLibs and frees anything the
+ * engine keeps for the whole library (trust store, crypto state).
+ */
+LONG atls_engine_libinit(struct AmiTlsBase *base);
+VOID atls_engine_expunge(struct AmiTlsBase *base);
+/*
+ * TRUE while the engine is in use (a library-wide lock held).  ExpungeLib
+ * runs under exec's Forbid and must not Wait, so it only tries the locks
+ * (AttemptSemaphore) and defers the expunge (LIBF_DELEXP) if this is TRUE.
+ */
+BOOL atls_engine_busy(struct AmiTlsBase *base);
 
 #endif /* ATLS_PRIVATE_ATLS_INTERNAL_H */

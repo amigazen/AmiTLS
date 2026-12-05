@@ -28,7 +28,8 @@ atls_strdup(STRPTR s)
         n++;
     }
     n++;
-    d = (STRPTR)AllocMem(n, MEMF_CLEAR);
+    /* AllocVec: atls_free_str() cannot know the size (FreeMem(s, 0) leaked). */
+    d = (STRPTR)AllocVec(n, MEMF_CLEAR);
     if (d == NULL) {
         return NULL;
     }
@@ -42,7 +43,7 @@ VOID
 atls_free_str(STRPTR s)
 {
     if (s != NULL) {
-        FreeMem(s, 0);
+        FreeVec(s);
     }
 }
 

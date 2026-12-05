@@ -30,6 +30,7 @@
 #include "private/atls_bearssl.h"
 #include "atls_x509_engine.h"
 #include "atls_socket.h"
+#include "atls_trust.h"
 
 #ifndef ATLS_HOST_COPY_MAX
 #define ATLS_HOST_COPY_MAX 256
@@ -145,7 +146,7 @@ atls_br_sock_write(void *opaque, const unsigned char *buf, size_t len)
     }
     atls_conn_bind_io(conn);
     fd = conn->tc_Sock;
-    if (conn->tc_Br != NULL && conn->tc_Br->br_suppress_alerts
+    if (conn->tc_Engine != NULL && conn->tc_Engine->br_suppress_alerts
         && len >= 1 && buf[0] == 0x15) {
         return (int)len;
     }
@@ -169,8 +170,8 @@ atls_br_sock_write(void *opaque, const unsigned char *buf, size_t len)
             }
         }
         if (r <= 0) {
-            if (conn->tc_Br != NULL) {
-                conn->tc_Br->br_broken = 1;
+            if (conn->tc_Engine != NULL) {
+                conn->tc_Engine->br_broken = 1;
             }
             return -1;
         }
@@ -191,14 +192,14 @@ atls_br_engine_init(struct TlsConnection *conn, STRPTR hostname, ULONG verify_mo
         BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
         BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
     };
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     ULONG seed[12];
     char host_copy[ATLS_HOST_COPY_MAX];
     ULONG hi;
     STRPTR h;
     LONG rc;
 
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br == NULL) {
         return ERROR_TLS_INVALID_HANDLE;
     }
@@ -276,21 +277,21 @@ atls_br_engine_init(struct TlsConnection *conn, STRPTR hostname, ULONG verify_mo
 }
 
 LONG
-atls_bearssl_attach(struct TlsConnection *conn, LONG sock, STRPTR hostname,
+atls_engine_attach(struct TlsConnection *conn, LONG sock, STRPTR hostname,
     ULONG verify_mode)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     LONG rc;
 
     if (conn == NULL || sock < 0) {
         return ERROR_TLS_INVALID_HANDLE;
     }
 
-    if (conn->tc_Br != NULL) {
-        atls_bearssl_dispose(conn);
+    if (conn->tc_Engine != NULL) {
+        atls_engine_dispose(conn);
     }
 
-    br = (struct AtlsBearSslState *)AllocMem(sizeof(*br), MEMF_CLEAR);
+    br = (struct AtlsEngineState *)AllocMem(sizeof(*br), MEMF_CLEAR);
     if (br == NULL) {
         return ERROR_TLS_OUT_OF_MEMORY;
     }
@@ -299,12 +300,12 @@ atls_bearssl_attach(struct TlsConnection *conn, LONG sock, STRPTR hostname,
         FreeMem(br, sizeof(*br));
         return ERROR_TLS_OUT_OF_MEMORY;
     }
-    conn->tc_Br = br;
+    conn->tc_Engine = br;
     conn->tc_Sock = sock;
 
     rc = atls_br_engine_init(conn, hostname, verify_mode);
     if (rc != 0) {
-        atls_bearssl_dispose(conn);
+        atls_engine_dispose(conn);
         return rc;
     }
 
@@ -318,13 +319,13 @@ atls_bearssl_attach(struct TlsConnection *conn, LONG sock, STRPTR hostname,
 static LONG
 atls_br_engine_want(struct TlsConnection *conn)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     unsigned state;
 
     if (conn == NULL) {
         return ERROR_TLS_WANT_READ;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br == NULL) {
         return ERROR_TLS_WANT_READ;
     }
@@ -341,13 +342,13 @@ atls_br_engine_want(struct TlsConnection *conn)
 static LONG
 atls_br_want_from_engine(struct TlsConnection *conn)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     unsigned state;
 
     if (conn == NULL || !conn->tc_NonBlocking) {
         return 0;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br == NULL) {
         return 0;
     }
@@ -399,8 +400,8 @@ atls_br_map_write_error(struct TlsConnection *conn, int r, unsigned brerr)
         }
         return ERROR_TLS_VERIFY;
     }
-    if (conn != NULL && conn->tc_Br != NULL) {
-        conn->tc_Br->br_broken = 1;
+    if (conn != NULL && conn->tc_Engine != NULL) {
+        conn->tc_Engine->br_broken = 1;
     }
     if (atls_sock_last_errno() != 0) {
         if (conn != NULL && !conn->tc_HandshakeDone) {
@@ -427,9 +428,9 @@ atls_br_map_read_error(struct TlsConnection *conn)
 }
 
 LONG
-atls_bearssl_write(struct TlsConnection *conn, APTR buf, ULONG len)
+atls_engine_write(struct TlsConnection *conn, APTR buf, ULONG len)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     int r;
     unsigned brerr;
     LONG err;
@@ -437,7 +438,7 @@ atls_bearssl_write(struct TlsConnection *conn, APTR buf, ULONG len)
     if (conn == NULL || buf == NULL || len == 0) {
         return ERROR_TLS_INVALID_HANDLE;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br == NULL || !br->br_active) {
         return ERROR_TLS_HANDSHAKE;
     }
@@ -472,9 +473,9 @@ atls_bearssl_write(struct TlsConnection *conn, APTR buf, ULONG len)
 }
 
 LONG
-atls_bearssl_handshake(struct TlsConnection *conn, ULONG timeout_secs)
+atls_engine_handshake(struct TlsConnection *conn, ULONG timeout_secs)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     unsigned state;
     int r;
     unsigned brerr;
@@ -485,7 +486,7 @@ atls_bearssl_handshake(struct TlsConnection *conn, ULONG timeout_secs)
     if (conn == NULL) {
         return ERROR_TLS_INVALID_HANDLE;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br == NULL || !br->br_active) {
         return ERROR_TLS_HANDSHAKE;
     }
@@ -556,10 +557,10 @@ atls_bearssl_handshake(struct TlsConnection *conn, ULONG timeout_secs)
 }
 
 LONG
-atls_bearssl_read(struct TlsConnection *conn, APTR buf, ULONG len,
+atls_engine_read(struct TlsConnection *conn, APTR buf, ULONG len,
     ULONG timeout_secs)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     unsigned char *pending;
     size_t avail;
     int r;
@@ -573,7 +574,7 @@ atls_bearssl_read(struct TlsConnection *conn, APTR buf, ULONG len,
     if (conn == NULL || buf == NULL || len == 0) {
         return ERROR_TLS_INVALID_HANDLE;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br == NULL || !br->br_active) {
         return ERROR_TLS_HANDSHAKE;
     }
@@ -629,16 +630,16 @@ atls_bearssl_read(struct TlsConnection *conn, APTR buf, ULONG len,
 }
 
 ULONG
-atls_bearssl_pending(struct TlsConnection *conn)
+atls_engine_pending(struct TlsConnection *conn)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
     unsigned char *data;
     size_t n;
 
     if (conn == NULL) {
         return 0;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br == NULL || !br->br_active) {
         return 0;
     }
@@ -651,14 +652,14 @@ atls_bearssl_pending(struct TlsConnection *conn)
 }
 
 LONG
-atls_bearssl_shutdown(struct TlsConnection *conn)
+atls_engine_shutdown(struct TlsConnection *conn)
 {
-    struct AtlsBearSslState *br;
+    struct AtlsEngineState *br;
 
     if (conn == NULL) {
         return ERROR_TLS_INVALID_HANDLE;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br != NULL && br->br_active) {
         br->br_suppress_alerts = 1;
         (void)br_sslio_close(&br->br_ioc);
@@ -668,15 +669,35 @@ atls_bearssl_shutdown(struct TlsConnection *conn)
     return 0;
 }
 
-VOID
-atls_bearssl_dispose(struct TlsConnection *conn)
+LONG
+atls_engine_libinit(struct AmiTlsBase *base)
 {
-    struct AtlsBearSslState *br;
+    (void)base;
+    return 0;
+}
+
+VOID
+atls_engine_expunge(struct AmiTlsBase *base)
+{
+    atls_trust_global_clear(base);
+}
+
+BOOL
+atls_engine_busy(struct AmiTlsBase *base)
+{
+    (void)base;
+    return FALSE;       /* no library-wide engine lock in this build */
+}
+
+VOID
+atls_engine_dispose(struct TlsConnection *conn)
+{
+    struct AtlsEngineState *br;
 
     if (conn == NULL) {
         return;
     }
-    br = conn->tc_Br;
+    br = conn->tc_Engine;
     if (br != NULL) {
         atls_x509_engine_clear(&br->br_x509);
         if (br->br_iobuf != NULL) {
@@ -685,7 +706,7 @@ atls_bearssl_dispose(struct TlsConnection *conn)
             br->br_iobuf = NULL;
         }
         FreeMem(br, sizeof(*br));
-        conn->tc_Br = NULL;
+        conn->tc_Engine = NULL;
     }
     conn->tc_HandshakeDone = FALSE;
     conn->tc_ShutdownDone = FALSE;

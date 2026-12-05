@@ -287,6 +287,9 @@ struct TlsConnection * __ASM__ __SAVE_DS__ NewTlsConnection(
         }
         conn->tc_OwnsContext = TRUE;
     }
+    ObtainSemaphore(&TlsBase->atb_TaskSema);
+    TlsBase->atb_ConnCount++;
+    ReleaseSemaphore(&TlsBase->atb_TaskSema);
     return conn;
 }
 
@@ -298,7 +301,7 @@ VOID __ASM__ __SAVE_DS__ DisposeTlsConnection(__REG__(a0, struct TlsConnection *
     if (conn == NULL) {
         return;
     }
-    atls_bearssl_dispose(conn);
+    atls_engine_dispose(conn);
     atls_peer_cert_clear(conn);
     atls_free_str(conn->tc_Hostname);
     ctx = conn->tc_Context;
@@ -306,6 +309,13 @@ VOID __ASM__ __SAVE_DS__ DisposeTlsConnection(__REG__(a0, struct TlsConnection *
     FreeMem(conn, sizeof(*conn));
     if (ctx != NULL && owns) {
         DisposeTlsContext(ctx);
+    }
+    if (TlsBase != NULL) {
+        ObtainSemaphore(&TlsBase->atb_TaskSema);
+        if (TlsBase->atb_ConnCount > 0) {
+            TlsBase->atb_ConnCount--;
+        }
+        ReleaseSemaphore(&TlsBase->atb_TaskSema);
     }
 }
 
@@ -347,7 +357,7 @@ LONG __ASM__ __SAVE_DS__ TlsAttachSocketA(__REG__(a0, struct TlsConnection *conn
     conn->tc_Hostname = atls_strdup(hostname);
     conn->tc_Sock = sock;
     verify = atls_resolve_verify(conn->tc_Context, tags);
-    rc = atls_bearssl_attach(conn, sock, hostname, verify);
+    rc = atls_engine_attach(conn, sock, hostname, verify);
     if (rc == 0) {
         if (TlsBase != NULL) {
             atls_set_error(TlsBase, 0);
@@ -389,7 +399,7 @@ LONG __ASM__ __SAVE_DS__ TlsRead(__REG__(a0, struct TlsConnection *conn),
         conn->tc_LastError = ERROR_TLS_HANDSHAKE;
         return ERROR_TLS_HANDSHAKE;
     }
-    rc = atls_bearssl_read(conn, buffer, buflen, timeout_secs);
+    rc = atls_engine_read(conn, buffer, buflen, timeout_secs);
     if (atls_rc_is_error(rc)) {
         conn->tc_LastError = rc;
     } else if (rc > 0) {
@@ -421,7 +431,7 @@ LONG __ASM__ __SAVE_DS__ TlsWrite(__REG__(a0, struct TlsConnection *conn),
     if (tts != NULL) {
         atls_conn_snapshot_io(conn, tts);
     }
-    rc = atls_bearssl_write(conn, buffer, len);
+    rc = atls_engine_write(conn, buffer, len);
     if (atls_rc_is_error(rc)) {
         conn->tc_LastError = rc;
     } else if (rc > 0) {
@@ -436,7 +446,7 @@ ULONG __ASM__ __SAVE_DS__ TlsPending(__REG__(a0, struct TlsConnection *conn))
         return 0;
     }
     atls_conn_bind_io(conn);
-    return atls_bearssl_pending(conn);
+    return atls_engine_pending(conn);
 }
 
 LONG __ASM__ __SAVE_DS__ TlsShutdown(__REG__(a0, struct TlsConnection *conn),
@@ -456,7 +466,7 @@ LONG __ASM__ __SAVE_DS__ TlsShutdown(__REG__(a0, struct TlsConnection *conn),
         conn->tc_LastError = rc;
         return rc;
     }
-    rc = atls_bearssl_shutdown(conn);
+    rc = atls_engine_shutdown(conn);
     if (rc != 0) {
         conn->tc_LastError = rc;
     }
@@ -584,7 +594,7 @@ LONG __ASM__ __SAVE_DS__ TlsHandshake(__REG__(a0, struct TlsConnection *conn),
     if (tts != NULL) {
         atls_conn_snapshot_io(conn, tts);
     }
-    rc = atls_bearssl_handshake(conn, timeout_secs);
+    rc = atls_engine_handshake(conn, timeout_secs);
     if (atls_rc_is_error(rc)) {
         conn->tc_LastError = rc;
     } else {

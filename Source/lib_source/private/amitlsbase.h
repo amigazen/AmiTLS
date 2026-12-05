@@ -63,6 +63,9 @@ struct AmiTlsBase
 
     LONG                    atb_LastError;
     UBYTE                   atb_ErrorString[256];
+
+    /* Live TlsConnections (under atb_TaskSema): no expunge while any exist. */
+    ULONG                   atb_ConnCount;
 };
 
 #define AMITLS_LIBNAME "amitls.library"

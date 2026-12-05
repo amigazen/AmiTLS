@@ -46,12 +46,20 @@ atls_sock_set_errno_ptr(APTR errno_ptr)
     g_atls_sock_errno_ptr = errno_ptr;
 }
 
+/*
+ * Point base's errno at errno_ptr.  The base is passed in and used
+ * through a local SocketBase: re-reading the library-global one after
+ * setting it let another task switch it in between, so SocketBaseTagList
+ * aimed the other task's errno at this one's.
+ */
 VOID
-atls_sock_configure_errno(APTR errno_ptr)
+atls_sock_configure_errno_on(struct Library *base, APTR errno_ptr)
 {
+    struct Library *SocketBase;
     struct TagItem tags[3];
     APTR errp;
 
+    SocketBase = base;
     if (SocketBase == NULL) {
         return;
     }
@@ -71,6 +79,12 @@ atls_sock_configure_errno(APTR errno_ptr)
 }
 
 VOID
+atls_sock_configure_errno(APTR errno_ptr)
+{
+    atls_sock_configure_errno_on(SocketBase, errno_ptr);
+}
+
+VOID
 atls_conn_bind_io(struct TlsConnection *conn)
 {
     if (conn == NULL) {
@@ -80,7 +94,7 @@ atls_conn_bind_io(struct TlsConnection *conn)
         SocketBase = conn->tc_SocketBase;
     }
     atls_sock_set_errno_ptr(conn->tc_ErrnoPtr);
-    atls_sock_configure_errno(conn->tc_ErrnoPtr);
+    atls_sock_configure_errno_on(conn->tc_SocketBase, conn->tc_ErrnoPtr);
 }
 
 static LONG

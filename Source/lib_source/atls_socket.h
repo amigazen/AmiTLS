@@ -13,9 +13,11 @@
 #endif
 
 struct TlsConnection;
+struct Library;
 
 VOID atls_sock_set_errno_ptr(APTR errno_ptr);
 VOID atls_sock_configure_errno(APTR errno_ptr);
+VOID atls_sock_configure_errno_on(struct Library *base, APTR errno_ptr);
 VOID atls_conn_bind_io(struct TlsConnection *conn);
 LONG atls_sock_send(LONG fd, const UBYTE *buf, ULONG len);
 LONG atls_sock_recv(LONG fd, UBYTE *buf, ULONG maxlen);

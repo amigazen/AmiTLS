@@ -15,7 +15,7 @@
 #include "bearssl_amiga.h"
 #include "atls_x509_engine.h"
 
-struct AtlsBearSslState
+struct AtlsEngineState
 {
     br_ssl_client_context     br_sc;
     br_sslio_context          br_ioc;
