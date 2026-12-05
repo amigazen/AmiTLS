@@ -263,6 +263,60 @@ ATlsTest -verify -ca cacert.pem https://www.google.com
 ATlsTest -bench-only -verify -ca cacert.pem www.google.com   # ElapsedTime benchmarks
 ```
 
+### Alternative build: AC + Mbed TLS
+
+`Source/lib_source/makefile.ac` builds the same `amitls.library` (same
+LVOs, tags and error codes) with the AC compiler and
+[Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 4 as the TLS engine
+instead of VBCC and BearSSL.  It needs GNU make but no Python on the Amiga.
+
+```
+cd Source/lib_source
+make -f makefile.ac                # 68020+ build -> obj-ac68020/amitls.library
+make -f makefile.ac CPU=68000      # 68000 build  -> obj-ac68000/amitls.library
+```
+
+Assign `ACDIR:` to AC's source tree (the `src/ac` directory that holds the
+compiler as `src/ac` and its runtime sources in `src/crt`).  The NDK headers
+come from `INCLUDE:` and the Roadshow headers from `NETINCLUDE:`; A68k, ALink
+and `LIB:amiga.lib` must be available.  The output goes to `obj-ac<CPU>/`, so
+it never overwrites the VBCC build's `amitls.library`.
+
+A cross build from macOS or Linux uses the host AC and tools from
+`github/TCC/src/ac` (`make mac host-tools` there first):
+
+```
+make -f makefile.ac HOST=1 [CPU=68000] [ACDIR=...] [NDK=...]
+```
+
+| Path | Contents |
+|------|----------|
+| `third_party/mbedtls/` | Vendored Mbed TLS and TF-PSA-Crypto sources (versions in `VERSION`) |
+| `mbedtls_port/config-amitls.h`, `crypto-config-amitls.h` | The Mbed TLS configuration (TLS 1.2 + 1.3 client) |
+| `mbedtls_port/mbedtls_sources.mk` | The Mbed TLS source list (generated) |
+| `mbedtls_port/atls_mbedtls*.c`, `atls_stack.s` | Engine, trust store, AmigaOS platform glue, string/format functions, StackSwap trampoline |
+| `mbedtls_port/vendor_mbedtls.py` | Re-vendors Mbed TLS on a host: `make -f makefile.ac HOST=1 vendor MBEDTLS=<checkout>` |
+
+How it differs from the BearSSL build:
+
+| Feature | AC + Mbed TLS |
+|---------|---------------|
+| Protocols | TLS 1.2 and TLS 1.3 |
+| Cipher suites | TLS 1.3: CHACHA20-POLY1305, AES-GCM; TLS 1.2: ECDHE-ECDSA / ECDHE-RSA with CHACHA20-POLY1305 or AES-GCM |
+| Key exchange | ECDHE on X25519, P-256 and P-384; ECDSA and RSA (PKCS#1 v1.5 and PSS) certificates |
+| ALPN | `ATSA_ALPN` as a comma-separated list, e.g. `"h2,http/1.1"` |
+| `TlsGetCertVerifyDetail()` | After `ERROR_TLS_VERIFY`: Mbed TLS X.509 verify flags (`MBEDTLS_X509_BADCERT_*`); otherwise the last Mbed TLS error code |
+| Blocking timeout | 10 seconds when the connection sets none |
+| Break signals | The library break mask ends a blocking wait with `ERROR_TLS_ABORTED` |
+| Stack | Mbed TLS runs on a 32 KB per-connection stack (exec `StackSwap`), whatever the caller's stack size |
+| Concurrency | Calls into Mbed TLS take one library-wide semaphore; socket waits happen outside it |
+| Randomness | Seeded from timer.device EClock jitter mixed with system state |
+
+The AC tree tests the configuration on a 680x0 emulator: Mbed TLS self-tests
+(`scripts/mbedtls_selftest.py --config amitlsst`) and real TLS 1.2 / 1.3
+handshakes against `openssl s_server` (`scripts/mbedtls_tls_test.py`), on 68000
+and 68020.
+
 ## Prerequisites / dependencies
 
 Building amitls.library requires:

@@ -79,7 +79,7 @@ struct TlsConnection;
 
 #define ATBT_ERRNOPTR               (TAG_USER + 0x01)
 #define ATBT_SSL_VERIFY             (TAG_USER + 0x02)
-/* PEM CA bundle for VERIFY_PEER; no implicit default — caller must set path. */
+/* PEM CA bundle for VERIFY_PEER; no implicit default - caller must set path. */
 #define ATBT_CA_BUNDLE_PATH         (TAG_USER + 0x03)
 #define ATBT_BREAKMASK              (TAG_USER + 0x04)
 #define ATBT_LOG_HOOK               (TAG_USER + 0x05)
@@ -111,8 +111,8 @@ struct TlsConnection;
 
 /****************************************************************************/
 /* ABI v1.1 additions (library revision 2+)                                   */
-/*   TlsHandshake(conn, timeout_secs) — run TLS handshake after attach.     */
-/*   ATTA_EXTERNAL_WAIT — caller-owned socket wait before TlsRead retry.      */
+/*   TlsHandshake(conn, timeout_secs) - run TLS handshake after attach.     */
+/*   ATTA_EXTERNAL_WAIT - caller-owned socket wait before TlsRead retry.      */
 /****************************************************************************/
 /* Hook types for SetTlsContextAttrsA ATSA_CERT_HOOK                        */
 /****************************************************************************/
