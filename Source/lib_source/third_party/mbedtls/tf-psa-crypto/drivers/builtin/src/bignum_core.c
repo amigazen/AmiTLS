@@ -132,6 +132,7 @@ mbedtls_ct_condition_t mbedtls_mpi_core_uint_le_mpi(mbedtls_mpi_uint min,
     return mbedtls_ct_bool_or(msll_mask, min_le_lsl);
 }
 
+#if !defined(ATLS_ASM_BIGNUM)
 mbedtls_ct_condition_t mbedtls_mpi_core_lt_ct(const mbedtls_mpi_uint *A,
                                               const mbedtls_mpi_uint *B,
                                               size_t limbs)
@@ -167,7 +168,9 @@ mbedtls_ct_condition_t mbedtls_mpi_core_lt_ct(const mbedtls_mpi_uint *A,
 
     return ret;
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
+#if !defined(ATLS_ASM_BIGNUM)
 void mbedtls_mpi_core_cond_assign(mbedtls_mpi_uint *X,
                                   const mbedtls_mpi_uint *A,
                                   size_t limbs,
@@ -186,7 +189,9 @@ void mbedtls_mpi_core_cond_assign(mbedtls_mpi_uint *X,
         X[i] = mbedtls_ct_mpi_uint_if(assign, A[i], X[i]);
     }
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
+#if !defined(ATLS_ASM_BIGNUM)
 void mbedtls_mpi_core_cond_swap(mbedtls_mpi_uint *X,
                                 mbedtls_mpi_uint *Y,
                                 size_t limbs,
@@ -202,6 +207,7 @@ void mbedtls_mpi_core_cond_swap(mbedtls_mpi_uint *X,
         Y[i] = mbedtls_ct_mpi_uint_if(swap, tmp, Y[i]);
     }
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
 int mbedtls_mpi_core_read_le(mbedtls_mpi_uint *X,
                              size_t X_limbs,
@@ -405,6 +411,7 @@ void mbedtls_mpi_core_shift_l(mbedtls_mpi_uint *X, size_t limbs,
     }
 }
 
+#if !defined(ATLS_ASM_BIGNUM)
 mbedtls_mpi_uint mbedtls_mpi_core_add(mbedtls_mpi_uint *X,
                                       const mbedtls_mpi_uint *A,
                                       const mbedtls_mpi_uint *B,
@@ -422,7 +429,9 @@ mbedtls_mpi_uint mbedtls_mpi_core_add(mbedtls_mpi_uint *X,
 
     return c;
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
+#if !defined(ATLS_ASM_BIGNUM)
 mbedtls_mpi_uint mbedtls_mpi_core_add_if(mbedtls_mpi_uint *X,
                                          const mbedtls_mpi_uint *A,
                                          size_t limbs,
@@ -443,7 +452,9 @@ mbedtls_mpi_uint mbedtls_mpi_core_add_if(mbedtls_mpi_uint *X,
 
     return c;
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
+#if !defined(ATLS_ASM_BIGNUM)
 mbedtls_mpi_uint mbedtls_mpi_core_sub(mbedtls_mpi_uint *X,
                                       const mbedtls_mpi_uint *A,
                                       const mbedtls_mpi_uint *B,
@@ -461,7 +472,9 @@ mbedtls_mpi_uint mbedtls_mpi_core_sub(mbedtls_mpi_uint *X,
 
     return c;
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
+#if !defined(ATLS_ASM_BIGNUM)
 mbedtls_mpi_uint mbedtls_mpi_core_mla(mbedtls_mpi_uint *d, size_t d_len,
                                       const mbedtls_mpi_uint *s, size_t s_len,
                                       mbedtls_mpi_uint b)
@@ -499,6 +512,7 @@ mbedtls_mpi_uint mbedtls_mpi_core_mla(mbedtls_mpi_uint *d, size_t d_len,
 
     return c;
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
 void mbedtls_mpi_core_mul(mbedtls_mpi_uint *X,
                           const mbedtls_mpi_uint *A, size_t A_limbs,

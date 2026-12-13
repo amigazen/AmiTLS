@@ -13,12 +13,16 @@ mbedtls next to ToolChain/github/AmiTLS).  The script:
     third_party/mbedtls, replacing what was there;
   * copies the licence files and records the checkout's version;
   * writes mbedtls_port/mbedtls_sources.mk, the object list and vpath that
-    makefile.ac includes (GNU make, so the Amiga build needs no Python).
+    makefile.ac includes (GNU make, so the Amiga build needs no Python);
+  * puts #if !defined(ATLS_ASM_BIGNUM) round the functions in ASM_FUNCS,
+    which mbedtls_port/atls_bignum.i implements in 680x0 code.
+    "vendor_mbedtls.py --guard-only" does only this, to the vendored copy.
 
 Change SOURCES when the configuration grows: a unit that compiles to no
 code under the amitls config is left out to keep the Amiga build short.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -107,28 +111,72 @@ HEADER_DIRS = [
 ]
 LICENSES = ['LICENSE', 'tf-psa-crypto/LICENSE']
 
+# Functions replaced by mbedtls_port/atls_bignum.i: (file, name).
+BN_SRC = 'tf-psa-crypto/drivers/builtin/src/'
+ASM_FUNCS = [(BN_SRC + 'bignum_core.c', 'mbedtls_mpi_core_' + n) for n in (
+    'add', 'sub', 'add_if', 'lt_ct', 'cond_assign', 'cond_swap', 'mla')] + [
+    (BN_SRC + 'ecp_curves.c', 'mbedtls_ecp_mod_p256_raw')]
+GUARD = '#if !defined(ATLS_ASM_BIGNUM)\n'
+
 
 def copy(src_root, rel):
-    s = os.path.join(src_root, rel)
-    d = os.path.join(DEST, rel)
-    os.makedirs(os.path.dirname(d), exist_ok=True)
-    shutil.copyfile(s, d)
+    src = os.path.join(src_root, rel)
+    dst = os.path.join(DEST, rel)
+    if not os.path.isfile(src):
+        sys.exit('missing %s' % src)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
 
 
 def version(src_root):
-    out = []
-    for sub in ('.', 'tf-psa-crypto'):
+    def describe(path):
         try:
-            v = subprocess.run(['git', 'describe', '--tags', '--always'],
-                               cwd=os.path.join(src_root, sub),
-                               capture_output=True, text=True).stdout.strip()
-        except OSError:
-            v = ''
-        out.append(v or 'unknown')
-    return out
+            return subprocess.check_output(
+                ['git', 'describe', '--tags', '--always'],
+                cwd=path, text=True).strip()
+        except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+            return 'unknown'
+
+    mb = describe(src_root)
+    psa = describe(os.path.join(src_root, 'tf-psa-crypto'))
+    return mb, psa
+
+
+def guard_asm_funcs():
+    """#if !defined(ATLS_ASM_BIGNUM) ... #endif round each ASM_FUNCS
+    definition in the vendored sources (with a MBEDTLS_STATIC_TESTABLE line
+    before it).  A MBEDTLS_STATIC_TESTABLE (static) forward declaration
+    becomes a plain one under ATLS_ASM_BIGNUM, as the 680x0 code is
+    external.  Guards already there are kept."""
+    for rel in sorted(set(f for f, _ in ASM_FUNCS)):
+        path = os.path.join(DEST, rel)
+        text = open(path).read()
+        for name in [n for f, n in ASM_FUNCS if f == rel]:
+            m = re.search(r'^(MBEDTLS_STATIC_TESTABLE\n)?[a-z_]+ %s\([^;{]*\)\n\{'
+                          % name, text, re.M)
+            if not m:
+                sys.exit('%s: no definition of %s' % (path, name))
+            start = m.start()
+            if not text[:start].endswith(GUARD):
+                end = text.index('\n}\n', start) + 3
+                text = (text[:start] + GUARD + text[start:end]
+                        + '#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */\n'
+                        + text[end:])
+            decl = re.search(r'^MBEDTLS_STATIC_TESTABLE\n([a-z_]+ %s\([^;{]*\);\n)'
+                             % name, text, re.M)
+            if decl and not text[:decl.start()].endswith('#else\n'):
+                text = (text[:decl.start()] + '#if defined(ATLS_ASM_BIGNUM)\n'
+                        + decl.group(1) + '#else\n' + decl.group(0) + '#endif\n'
+                        + text[decl.end():])
+        with open(path, 'w') as f:
+            f.write(text)
 
 
 def main():
+    if sys.argv[1:] == ['--guard-only']:
+        guard_asm_funcs()
+        print('guarded %d functions' % len(ASM_FUNCS))
+        return
     src_root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else
                                os.path.join(LIBSRC, '..', '..', '..', '..', 'mbedtls'))
     if not os.path.isfile(os.path.join(src_root, 'library', 'ssl_tls.c')):
@@ -146,12 +194,16 @@ def main():
                     copy(src_root, os.path.relpath(os.path.join(dirpath, f), src_root))
                     n += 1
     for d in HEADER_DIRS:
-        for f in sorted(os.listdir(os.path.join(src_root, d))):
+        dpath = os.path.join(src_root, d)
+        if not os.path.isdir(dpath):
+            continue
+        for f in sorted(os.listdir(dpath)):
             if f.endswith('.h'):
                 copy(src_root, os.path.join(d, f))
                 n += 1
     for rel in LICENSES:
         copy(src_root, rel)
+    guard_asm_funcs()
     mb, psa = version(src_root)
     with open(os.path.join(DEST, 'VERSION'), 'w') as f:
         f.write('Mbed TLS %s\nTF-PSA-Crypto %s\n' % (mb, psa))

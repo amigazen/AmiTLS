@@ -9,6 +9,8 @@
 #              (github/TCC/src/ac: the compiler is ACDIR:src/ac and its
 #              runtime sources are in ACDIR:src/crt).  NDK headers come from
 #              INCLUDE: and the Roadshow SDK headers from NETINCLUDE:.
+#              AvailMem panic bisect: CODE=near DATA=near ASM_BIGNUM=0|1
+#              (defaults are CODE=far DATA=far; see CODE/DATA below).
 #
 #   Host:      make -f makefile.ac HOST=1 [CPU=68000]
 #              Cross build with the host AC, A68k and alink from
@@ -44,6 +46,7 @@ else
 ACDIR  ?= ../../../TCC/src/ac/
 NDK    ?= ../../../../NDK/NDK3.2R4
 AC     ?= $(ACDIR)AC
+ACDEP  := $(AC)
 AS      = $(ACDIR)build/host-tools/A68k
 LD      = $(ACDIR)build/host-tools/alink
 NETINC ?= $(NDK)/SANA+RoadshowTCP-IP/netinclude
@@ -65,9 +68,39 @@ else
 CPUFLAG := -cpu=$(CPU)
 endif
 
-# -code=far: the library is far over 32K, so calls use jsr (SAS/C CODE=FAR).
-ACFLAGS = -q -c -code=far $(CPUFLAG) \
+# Code/data model and optional 680x0 bignum.  Defaults are CODE=far
+# DATA=far (pre-AvailMem-panic style).  Re-enable near after Amiga bisect:
+#   CODE=near|far   DATA=near|far   ASM_BIGNUM=1|0
+# A: CODE=near DATA=near ASM_BIGNUM=1   (size-optimised; was panicking)
+# B: CODE=near DATA=near ASM_BIGNUM=0
+# C: CODE=far  DATA=far  ASM_BIGNUM=1
+# D: CODE=far  DATA=far  ASM_BIGNUM=0   (default)
+CODE       ?= far
+DATA       ?= far
+ASM_BIGNUM ?= 1
+
+# -code=near: bsr (SAS/C CODE=NEAR); ALink ALVs for out-of-reach calls.
+# -data=near: globals are sym(A4) in __MERGED; LVOs are __SAVE_DS__.
+# SMALLCODE only with CODE=near (one code hunk so near calls need no ALVs).
+ACFLAGS = -q -c -code=$(CODE) -data=$(DATA) $(CPUFLAG) \
           -DATLS_ENGINE_MBEDTLS -DATLS_BUILD_CPU=$(CPU)
+ifeq ($(ASM_BIGNUM),1)
+ACFLAGS += -DATLS_ASM_BIGNUM
+endif
+
+# The bignum limb loops are 680x0 code in mbedtls_port/atls_bignum.i;
+# ATLS_ASM_BIGNUM leaves out their C versions in bignum_core.c.
+ifneq ($(filter 68000 68010,$(CPU)),)
+BNSRC := mbedtls_port/atls_bn68000.s
+else
+BNSRC := mbedtls_port/atls_bn68020.s
+endif
+
+ifeq ($(ASM_BIGNUM),1)
+BN_OBJ := $(OBJDIR)/atls_bignum.o
+else
+BN_OBJ :=
+endif
 
 # Wrapper and port: library headers first, then the NDK and Roadshow SDK.
 WRAPINC = -I. -Imbedtls_port -I../include -Inetinclude: -Itlsinclude: $(SYSINC) -I$(NETINC)
@@ -94,7 +127,7 @@ WRAP_OBJS = $(OBJDIR)/StartUp.o $(OBJDIR)/LibInit.o $(OBJDIR)/libbases.o \
 
 PORT_OBJS = $(OBJDIR)/atls_mbedtls.o $(OBJDIR)/atls_mbedtls_trust.o \
             $(OBJDIR)/atls_mbedtls_platform.o $(OBJDIR)/atls_mbedtls_libc.o \
-            $(OBJDIR)/atls_stack.o
+            $(OBJDIR)/atls_stack.o $(BN_OBJ)
 
 # AC runtime helpers (32/64-bit arithmetic, memcpy & co, switch dispatch),
 # assembled from AC's sources and searched as libraries; then amiga.lib
@@ -118,25 +151,30 @@ $(PORT_OBJS): | $(OBJDIR)
 $(RT_OBJS): | $(OBJDIR)
 $(MBEDTLS_OBJS): | $(OBJDIR)
 
-$(WRAP_OBJS): $(OBJDIR)/%.o: %.c
+# Objects rebuild when this makefile (flags) or, on the host, AC changes;
+# after updating AC on the Amiga run "make -f makefile.ac clean" first.
+$(WRAP_OBJS): $(OBJDIR)/%.o: %.c makefile.ac $(ACDEP)
 	$(AC) $(ACFLAGS) $(WRAPINC) -o $(OBJDIR)/$*.s $<
 	$(AS) -q0 -o$@ $(OBJDIR)/$*.s
 
 $(OBJDIR)/atls_mbedtls.o $(OBJDIR)/atls_mbedtls_trust.o \
 $(OBJDIR)/atls_mbedtls_platform.o \
 $(OBJDIR)/atls_mbedtls_libc.o: $(OBJDIR)/%.o: mbedtls_port/%.c \
-		mbedtls_port/atls_mbedtls.h
+		mbedtls_port/atls_mbedtls.h makefile.ac $(ACDEP)
 	$(AC) $(ACFLAGS) $(MBINC) $(WRAPINC) -o $(OBJDIR)/$*.s $<
 	$(AS) -q0 -o$@ $(OBJDIR)/$*.s
 
 $(OBJDIR)/atls_stack.o: mbedtls_port/atls_stack.s
 	$(AS) -q0 -o$@ mbedtls_port/atls_stack.s
 
-$(RT_OBJS): $(OBJDIR)/%.o: $(CRTDIR)/%.s
+$(OBJDIR)/atls_bignum.o: $(BNSRC) mbedtls_port/atls_bignum.i makefile.ac
+	$(AS) -q0 -o$@ $(BNSRC)
+
+$(RT_OBJS): $(OBJDIR)/%.o: $(CRTDIR)/%.s makefile.ac
 	$(AS) -q0 -o$@ $<
 
 $(MBEDTLS_OBJS): $(OBJDIR)/%.o: %.c mbedtls_port/config-amitls.h \
-		mbedtls_port/crypto-config-amitls.h
+		mbedtls_port/crypto-config-amitls.h makefile.ac $(ACDEP)
 	$(AC) $(ACFLAGS) $(MBINC) -o $(OBJDIR)/$*.s $<
 	$(AS) -q0 -o$@ $(OBJDIR)/$*.s
 
@@ -155,10 +193,17 @@ $(TARGET): $(WRAP_OBJS) $(PORT_OBJS) $(MBEDTLS_OBJS) $(RT_OBJS)
 	$(foreach o,$(RT_OBJS) $(AMIGALIB),echo $(o) >>$(WITHFILE)$(nl))
 	echo "TO $@" >>$(WITHFILE)
 	echo NODEBUG >>$(WITHFILE)
+ifeq ($(CODE),near)
+	echo SMALLCODE >>$(WITHFILE)
+endif
 	$(LD) WITH $(WITHFILE)
 
 clean:
+ifeq ($(HOST),)
+	-$(RM) $(OBJDIR)/#?.o $(OBJDIR)/#?.s $(WITHFILE) $(TARGET)
+else
 	-$(RM) $(OBJDIR)/*.o $(OBJDIR)/*.s $(WITHFILE) $(TARGET)
+endif
 
 ifneq ($(HOST),)
 MBEDTLS ?= ../../../../mbedtls

@@ -295,6 +295,7 @@ make -f makefile.ac HOST=1 [CPU=68000] [ACDIR=...] [NDK=...]
 | `mbedtls_port/config-amitls.h`, `crypto-config-amitls.h` | The Mbed TLS configuration (TLS 1.2 + 1.3 client) |
 | `mbedtls_port/mbedtls_sources.mk` | The Mbed TLS source list (generated) |
 | `mbedtls_port/atls_mbedtls*.c`, `atls_stack.s` | Engine, trust store, AmigaOS platform glue, string/format functions, StackSwap trampoline |
+| `mbedtls_port/atls_bignum.i`, `atls_bn68000.s`, `atls_bn68020.s` | 680x0 code for the bignum limb loops and the P-256 reduction (see below) |
 | `mbedtls_port/vendor_mbedtls.py` | Re-vendors Mbed TLS on a host: `make -f makefile.ac HOST=1 vendor MBEDTLS=<checkout>` |
 
 How it differs from the BearSSL build:
@@ -311,6 +312,18 @@ How it differs from the BearSSL build:
 | Stack | Mbed TLS runs on a 32 KB per-connection stack (exec `StackSwap`), whatever the caller's stack size |
 | Concurrency | Calls into Mbed TLS take one library-wide semaphore; socket waits happen outside it |
 | Randomness | Seeded from timer.device EClock jitter mixed with system state |
+| Big-number arithmetic | Hand-written 680x0 code (`mbedtls_port/atls_bignum.i`) |
+
+The build defines `ATLS_ASM_BIGNUM`, which leaves out the C versions of
+the Mbed TLS bignum limb loops (`mbedtls_mpi_core_add`, `_sub`, `_add_if`,
+`_lt_ct`, `_cond_assign`, `_cond_swap`, `_mla`) and of the P-256 reduction
+(`mbedtls_ecp_mod_p256_raw`); `vendor_mbedtls.py` puts the `#if` round them
+when it vendors.  The carries run through the X flag (`addx` / `subx`) and,
+as in the C, no branch or address depends on secret data.  The multiply is
+`mulu.l` on the 68020 and up and `mulu.w` on the 68000 and 68010, whose
+timing varies with the operand on that CPU, as the C build's multiply
+helper's does.  A TLS handshake takes 1.75-1.9x fewer CPU cycles than with
+the C versions on the 68020, and 2.4x fewer on the 68000.
 
 The AC tree tests the configuration on a 680x0 emulator: Mbed TLS self-tests
 (`scripts/mbedtls_selftest.py --config amitlsst`) and real TLS 1.2 / 1.3

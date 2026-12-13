@@ -3,12 +3,20 @@
 #
 # Prerequisite: smake install + smake headers in Source/lib_source
 #
+# Default build: amitls-only (-browser uses direct amitls Nami-shaped sim).
+# Full Nami stack through amihttp.library (opens amitls for HTTPS):
+#   Uncomment ATLS_DEFS below; needs amihttp headers on INCLUDE: and
+#   amihttp.library installed.  Then: smake rebuild
+#
 
 CC      = sc
 LD      = slink
 RM      = delete force quiet
 
 TARGET  = ATlsTest
+
+ATLS_DEFS = DEFINE ATLS_TEST_USE_AMIHTTP=1
+# ATLS_DEFS = 1
 
 all: $(TARGET)
 
@@ -18,7 +26,7 @@ $(TARGET): ATlsTest.o libbases.o smakefile.wth
 	$(LD) WITH smakefile.wth
 
 ATlsTest.o: ATlsTest.c
-	$(CC) ATlsTest.c to ATlsTest.o
+	$(CC) ATlsTest.c to ATlsTest.o $(ATLS_DEFS)
 
 libbases.o: libbases.c
 	$(CC) libbases.c to libbases.o

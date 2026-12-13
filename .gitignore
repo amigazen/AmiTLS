@@ -3,3 +3,4 @@
 *.map
 *.pem
 output.txt
+obj-ac*/

@@ -3624,8 +3624,12 @@ static int ecp_group_load(mbedtls_ecp_group *grp,
 /* Forward declarations */
 #if defined(MBEDTLS_ECP_DP_SECP256R1_ENABLED)
 static int ecp_mod_p256(mbedtls_mpi *);
+#if defined(ATLS_ASM_BIGNUM)
+int mbedtls_ecp_mod_p256_raw(mbedtls_mpi_uint *X, size_t X_limbs);
+#else
 MBEDTLS_STATIC_TESTABLE
 int mbedtls_ecp_mod_p256_raw(mbedtls_mpi_uint *X, size_t X_limbs);
+#endif
 #endif
 #if defined(MBEDTLS_ECP_DP_SECP384R1_ENABLED)
 static int ecp_mod_p384(mbedtls_mpi *);
@@ -4029,6 +4033,7 @@ cleanup:
  * See ecp_invasive.h and FAST_QUASI_REDUCTION above,
  * plus NIST_QUASI_REDUCTION above and FIPS 186-3 D.2.3.
  */
+#if !defined(ATLS_ASM_BIGNUM)
 MBEDTLS_STATIC_TESTABLE
 int mbedtls_ecp_mod_p256_raw(mbedtls_mpi_uint *X, size_t X_limbs)
 {
@@ -4112,6 +4117,7 @@ int mbedtls_ecp_mod_p256_raw(mbedtls_mpi_uint *X, size_t X_limbs)
 
     return 0;
 }
+#endif /* ATLS_ASM_BIGNUM: mbedtls_port/atls_bignum.i */
 
 #endif /* MBEDTLS_ECP_DP_SECP256R1_ENABLED */
 

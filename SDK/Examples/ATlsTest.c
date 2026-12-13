@@ -32,11 +32,27 @@
  *   ATlsTest -bench-only -ca testdata/cacert.pem -verify example.com
  *       Handshake with certificate verification (same as -verify -ca).
  *
- * Offline tests cover VERIFY_PEER without anchors, missing CA bundle I/O,
- * PEM trust load, deferred handshake (read before write), WANT_READ/WRITE
- * rc semantics, per-connection TlsGetLastError vs TlsError(), and dual
- * connection handles.  With a hostname, live tests add wrong-CA verify
- * failure and two parallel VERIFY_NONE sessions.
+ *   ATlsTest www.example.com
+ *       Offline suite + live GETs + Nami-shaped browser multi-fetch stress
+ *       (sequential hops, keepalive pipeline, AvailMem between hops).
+ *
+ *   ATlsTest -browser-only www.example.com
+ *       Browser multi-fetch only (skip offline + single-GET live) for faster
+ *       crash iteration.  -browser skips the single-GET live suite but still
+ *       runs offline unless combined with -browser-only.
+ *
+ * Offline tests cover:
+ *   - Library OpenLib integrity (OpenCnt, IdString, NegSize/PosSize)
+ *   - Nested OpenLibrary OpenCnt and CloseLibrary pairing
+ *   - AvailMem before/after AllocMem churn (memlist sanity; Exec Alerts
+ *     here if an earlier FreeMem/OpenLib smashed a heap header)
+ *   - Engine attach that seeds entropy via AvailMem (catches the class of
+ *     bug where OpenLib/__asm A6 was peeped to A0 and corrupted the list)
+ *   - VERIFY_PEER without anchors, missing CA bundle I/O, PEM trust load
+ *   - Deferred handshake (read before write), WANT_READ/WRITE rc semantics
+ *   - Per-connection TlsGetLastError vs TlsError(), dual connection handles
+ * With a hostname, live tests add wrong-CA verify failure and two parallel
+ * VERIFY_NONE sessions.  -browser adds the Nami multi-fetch stress path.
  *
  * Redirect on Amiga: ATlsTest >RAM:ATlsTest.out
  */
@@ -58,6 +74,15 @@
 #include <proto/amitls.h>
 #include <proto/lowlevel.h>
 
+/*
+ * Optional full Nami stack: compile with DEFINE ATLS_TEST_USE_AMIHTTP=1 when
+ * amihttp.library headers are on INCLUDE: (SDK/Examples smakefile notes).
+ */
+#ifdef ATLS_TEST_USE_AMIHTTP
+#include <libraries/amihttp.h>
+#include <proto/amihttp.h>
+#endif
+
 /* Must match private/atls_build.h ATLS_BR_EPOCH_DAYS (ATlsTest-only check). */
 #ifndef ATLS_TEST_BR_EPOCH_DAYS
 #define ATLS_TEST_BR_EPOCH_DAYS (719528UL + 2922UL)
@@ -75,10 +100,12 @@
 int errno;
 int h_errno;
 
-struct Library *TlsBase;
-struct Library *SocketBase;
+/* Definitions in libbases.c (SAS/C #pragma libcall bases). */
+extern struct Library *SocketBase;
+extern struct Library *LowLevelBase;
 
-static const char version_tag[] = "\0$VER: ATlsTest 1.0 (23.6.2026)";
+static const char version_tag[] = "\0$VER: ATlsTest 1.4 (13.12.2026)";
+static const char stack_cookie[] = "$STACK: 32768";
 
 #define ATLS_TEST_HTTPS_PORT  443UL
 #define ATLS_TEST_READ_MAX    4096UL
@@ -138,6 +165,8 @@ static BOOL at_verbose;
 static BOOL at_bench_mode;
 static BOOL at_bench_only;
 static ULONG at_bench_iters;
+static BOOL at_browser_mode;
+static BOOL at_browser_only;
 static BOOL at_test_socket_open;
 static STRPTR at_ca_path;
 static BOOL at_live_verify;
@@ -724,11 +753,40 @@ at_note_verify_fail(struct TlsConnection *conn, STRPTR name, LONG rc)
 static BOOL
 at_open_libs(VOID)
 {
+    ULONG free_mem;
+    ULONG largest;
+
     at_step("OpenLibrary(amitls.library)");
     TlsBase = OpenLibrary((STRPTR)AMITLSNAME, AMITLSVERSION);
-    at_dbg("TlsBase=%08lx", (unsigned long)TlsBase);
+    at_dbg("TlsBase=%08lx OpenCnt=%u", (unsigned long)TlsBase,
+        TlsBase != NULL ? (unsigned)TlsBase->lib_OpenCnt : 0U);
     if (TlsBase == NULL) {
         at_note("OpenLibrary(amitls.library)", FALSE, (STRPTR)"not found");
+        return FALSE;
+    }
+    /*
+     * OpenLib must return the real library base in D0 and bump OpenCnt on
+     * that node.  An __asm A6->A0 peep left OpenLib writing through A0; when
+     * A0 was not the lib, OpenCnt landed in foreign memory and D0 was junk.
+     */
+    if (TlsBase->lib_OpenCnt < 1) {
+        at_note("OpenLibrary(amitls.library)", FALSE, (STRPTR)"OpenCnt<1");
+        CloseLibrary(TlsBase);
+        TlsBase = NULL;
+        return FALSE;
+    }
+    /*
+     * Walk Exec's free list immediately after OpenLib.  A smashed MemChunk
+     * from a bad OpenCnt store Alerts here before any TLS LVO runs.
+     */
+    free_mem = AvailMem(MEMF_ANY);
+    largest = AvailMem(MEMF_ANY | MEMF_LARGEST);
+    at_dbg("AvailMem after OpenLib free=%lu largest=%lu",
+        (unsigned long)free_mem, (unsigned long)largest);
+    if (free_mem == 0UL || largest == 0UL || largest > free_mem) {
+        at_note("AvailMem after OpenLib", FALSE, (STRPTR)"corrupt/empty");
+        CloseLibrary(TlsBase);
+        TlsBase = NULL;
         return FALSE;
     }
     if (TlsBase->lib_IdString != NULL) {
@@ -1075,12 +1133,22 @@ at_test_attach_requires_task(VOID)
     struct TlsConnection *conn;
     LONG rc;
 
+    /*
+     * Run only while this task has never TlsTaskAttach'd (see at_run_offline
+     * order).  Do not Detach-storm first: draining a resident library's task
+     * list from a prior run corrupted the memlist and Alerted here.
+     * Expect ERROR_TLS_IO from atls_bind_current_task before engine/AvailMem.
+     */
     at_step("TlsAttachSocket without TlsTaskAttach");
+    at_log((STRPTR)"NewTlsConnection (no prior TlsTaskAttach)");
+    at_flush();
     conn = NewTlsConnection(NULL);
     if (conn == NULL) {
         at_note("NewTlsConnection (no task)", FALSE, (STRPTR)"NULL");
         return;
     }
+    at_log((STRPTR)"TlsAttachSocketA(sock=1) expect ERROR_TLS_IO");
+    at_flush();
     rc = TlsAttachSocketA(conn, 1, (STRPTR)"localhost", NULL);
     at_dbg("TlsAttachSocket -> %ld TlsGetLastError=%ld",
         (long)rc, (long)TlsGetLastError(conn));
@@ -2120,6 +2188,973 @@ at_test_https_dual(STRPTR host_arg)
     }
 }
 
+/*
+ * Nami / amihttp page-load shape against amitls (ht_ssl_amitls.c):
+ *   TlsTaskAttach once per task (amihttp also re-attaches before each
+ *   TlsWrite/TlsRead), NewTlsConnection per hop, VERIFY_NONE at attach,
+ *   deferred handshake on first TlsWrite, drain body like nami_txn_read_body
+ *   (realloc growth), DisposeTlsConnection, AvailMem between hops.
+ * Keepalive phase: HTTP/1.1 Connection: keep-alive multi-GET on one TLS fd.
+ */
+#define AT_BROWSER_PATHS       5
+#define AT_BROWSER_BODY_CAP    (512UL * 1024UL)
+#define AT_BROWSER_READ_CHUNK  4096UL
+
+static BOOL
+at_memlist_probe(STRPTR where)
+{
+    ULONG free_mem;
+    ULONG largest;
+    char buf[96];
+
+    free_mem = AvailMem(MEMF_ANY);
+    largest = AvailMem(MEMF_ANY | MEMF_LARGEST);
+    at_dbg("AvailMem %s free=%lu largest=%lu",
+        where != NULL ? (char *)where : "",
+        (unsigned long)free_mem, (unsigned long)largest);
+    if (free_mem == 0UL || largest == 0UL || largest > free_mem) {
+        sprintf(buf, "%s free=%lu largest=%lu",
+            where != NULL ? (char *)where : "?",
+            (unsigned long)free_mem, (unsigned long)largest);
+        at_note("AvailMem (browser)", FALSE, (STRPTR)buf);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static LONG
+at_browser_reattach(VOID)
+{
+    LONG rc;
+
+    /*
+     * amihttp ht_ssl_send/recv calls TlsTaskAttach before every LVO.  Nested
+     * attach bumps the task refcount; leave the outer attach for detach.
+     */
+    at_errno_slot = 0;
+    rc = TlsTaskAttach(SocketBase, (APTR)&at_errno_slot);
+    return rc;
+}
+
+static LONG
+at_browser_write_get(struct TlsConnection *conn, STRPTR host, STRPTR path,
+    BOOL keepalive)
+{
+    char req[384];
+    LONG rc;
+    LONG wr;
+
+    if (path == NULL || path[0] == '\0') {
+        path = (STRPTR)"/";
+    }
+    if (keepalive) {
+        sprintf(req,
+            "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: keep-alive\r\n"
+            "User-Agent: ATlsTest/1.2 (Nami-sim)\r\n\r\n",
+            (char *)path, (char *)host);
+    } else {
+        sprintf(req,
+            "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n"
+            "User-Agent: ATlsTest/1.2 (Nami-sim)\r\n\r\n",
+            (char *)path, (char *)host);
+    }
+    /*
+     * amihttp ht_ssl_send attaches before TlsWrite.  Balance with Detach so
+     * the outer session attach keeps refcount 1.
+     */
+    rc = at_browser_reattach();
+    if (rc != 0) {
+        return rc;
+    }
+    at_dbg("browser GET %s (%s) %lu bytes",
+        (char *)path, keepalive ? "keepalive" : "close",
+        (unsigned long)strlen(req));
+    wr = TlsWrite(conn, (APTR)req, (ULONG)strlen(req));
+    TlsTaskDetach();
+    at_dbg("TlsWrite -> %ld last=%ld", (long)wr, (long)TlsGetLastError(conn));
+    return wr;
+}
+
+static BOOL
+at_browser_response_complete(UBYTE *buf, ULONG used, BOOL one_response)
+{
+    UBYTE *hdr_end;
+    UBYTE *p;
+    ULONG hdr_len;
+    ULONG cl;
+    ULONG want;
+
+    if (buf == NULL || used < 4UL) {
+        return FALSE;
+    }
+    if (!one_response) {
+        return FALSE;
+    }
+    hdr_end = (UBYTE *)strstr((char *)buf, "\r\n\r\n");
+    if (hdr_end == NULL) {
+        return FALSE;
+    }
+    hdr_len = (ULONG)(hdr_end - buf) + 4UL;
+    cl = 0UL;
+    p = (UBYTE *)strstr((char *)buf, "Content-Length:");
+    if (p == NULL) {
+        p = (UBYTE *)strstr((char *)buf, "content-length:");
+    }
+    if (p != NULL && (ULONG)(p - buf) < hdr_len) {
+        p += 15;
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        while (*p >= '0' && *p <= '9') {
+            cl = cl * 10UL + (ULONG)(*p - '0');
+            p++;
+        }
+        want = hdr_len + cl;
+        if (used >= want) {
+            return TRUE;
+        }
+        return FALSE;
+    }
+    /* No Content-Length: treat headers-only / short body as complete. */
+    if (used >= hdr_len + 1UL) {
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * Drain response into a heap buffer (Nami realloc growth).  Returns bytes
+ * read, or -1 on TLS error.  Caller frees *out_buf when non-NULL.
+ * one_response: stop after one HTTP message (keepalive pipeline).
+ */
+static LONG
+at_browser_drain_body(struct TlsConnection *conn, UBYTE **out_buf,
+    ULONG *out_len, BOOL one_response)
+{
+    UBYTE *buf;
+    ULONG alloc;
+    ULONG used;
+    LONG n;
+    LONG rc;
+    ULONG loops;
+
+    if (out_buf != NULL) {
+        *out_buf = NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    buf = NULL;
+    alloc = 0;
+    used = 0;
+    loops = 0;
+    for (;;) {
+        loops++;
+        if (loops > 512UL) {
+            free(buf);
+            return -1;
+        }
+        if (used + AT_BROWSER_READ_CHUNK + 1UL > alloc) {
+            ULONG na;
+            UBYTE *nb;
+
+            na = alloc == 0UL ? 8192UL : alloc * 2UL;
+            if (na < used + AT_BROWSER_READ_CHUNK + 1UL) {
+                na = used + AT_BROWSER_READ_CHUNK + 1UL;
+            }
+            if (na > AT_BROWSER_BODY_CAP) {
+                na = AT_BROWSER_BODY_CAP;
+            }
+            if (na <= used + 1UL) {
+                break;
+            }
+            nb = (UBYTE *)realloc(buf, (size_t)na);
+            if (nb == NULL) {
+                free(buf);
+                return -1;
+            }
+            buf = nb;
+            alloc = na;
+        }
+        rc = at_browser_reattach();
+        if (rc != 0) {
+            free(buf);
+            return -1;
+        }
+        n = TlsRead(conn, buf + used, alloc - used - 1UL, one_response ? 15 : 30);
+        TlsTaskDetach();
+        if (at_tls_ok(n)) {
+            used += (ULONG)n;
+            buf[used] = '\0';
+            if (at_browser_response_complete(buf, used, one_response)) {
+                break;
+            }
+            if (used + 1UL >= alloc || used >= AT_BROWSER_BODY_CAP - 1UL) {
+                break;
+            }
+            continue;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (at_tls_want(n)) {
+            if (one_response && used > 0UL
+                && at_browser_response_complete(buf, used, TRUE)) {
+                break;
+            }
+            continue;
+        }
+        if (used > 0UL
+            && (n == ERROR_TLS_READ_FAILED || n == ERROR_TLS_IO
+                || n == ERROR_TLS_PROTOCOL)) {
+            break;
+        }
+        free(buf);
+        return -1;
+    }
+    if (out_buf != NULL) {
+        *out_buf = buf;
+    } else {
+        free(buf);
+    }
+    if (out_len != NULL) {
+        *out_len = used;
+    }
+    return (LONG)used;
+}
+
+static BOOL
+at_browser_one_hop(STRPTR host, STRPTR path, ULONG hop_id)
+{
+    struct TlsConnection *conn;
+    LONG sock;
+    LONG rc;
+    UBYTE *body;
+    ULONG blen;
+    char label[64];
+
+    sprintf(label, "browser hop %lu", (unsigned long)hop_id);
+    at_step(label);
+
+    if (!at_memlist_probe(label)) {
+        return FALSE;
+    }
+    if (!at_tcp_connect(host, ATLS_TEST_HTTPS_PORT, &sock)) {
+        at_note(label, FALSE, (STRPTR)"TCP connect");
+        return FALSE;
+    }
+
+    /*
+     * amihttp ht_ssl_create: NewTlsConnection(NULL) when VERIFY_NONE /
+     * no CA path — connection owns an ephemeral context.
+     */
+    conn = NewTlsConnection(NULL);
+    if (conn == NULL) {
+        CloseSocket(sock);
+        at_note(label, FALSE, (STRPTR)"NewTlsConnection");
+        return FALSE;
+    }
+    rc = at_attach_socket(conn, sock, host, ATSSL_VERIFY_NONE, FALSE);
+    if (rc != 0) {
+        CloseSocket(sock);
+        DisposeTlsConnection(conn);
+        at_note_code(label, rc);
+        return FALSE;
+    }
+
+    rc = at_browser_write_get(conn, host, path, FALSE);
+    if (!at_tls_ok(rc)) {
+        TlsShutdown(conn);
+        CloseSocket(sock);
+        DisposeTlsConnection(conn);
+        at_note_code(label, rc);
+        return FALSE;
+    }
+
+    body = NULL;
+    blen = 0;
+    rc = at_browser_drain_body(conn, &body, &blen, FALSE);
+    TlsShutdown(conn);
+    CloseSocket(sock);
+    DisposeTlsConnection(conn);
+
+    if (rc < 0) {
+        free(body);
+        at_note(label, FALSE, (STRPTR)"body drain");
+        return FALSE;
+    }
+    at_dbg("hop %lu path=%s bytes=%lu",
+        (unsigned long)hop_id, (char *)path, (unsigned long)blen);
+    free(body);
+
+    if (!at_memlist_probe(label)) {
+        return FALSE;
+    }
+    at_note(label, TRUE, path);
+    return TRUE;
+}
+
+static BOOL
+at_browser_keepalive_pipeline(STRPTR host)
+{
+    struct TlsConnection *conn;
+    LONG sock;
+    LONG rc;
+    UBYTE *body;
+    ULONG blen;
+    ULONG i;
+    static const char *paths[AT_BROWSER_PATHS];
+
+    paths[0] = "/";
+    paths[1] = "/robots.txt";
+    paths[2] = "/favicon.ico";
+    paths[3] = "/";
+    paths[4] = "/";
+
+    at_step("browser keepalive pipeline");
+    if (!at_memlist_probe((STRPTR)"keepalive before")) {
+        return FALSE;
+    }
+    if (!at_tcp_connect(host, ATLS_TEST_HTTPS_PORT, &sock)) {
+        at_note("browser keepalive", FALSE, (STRPTR)"TCP connect");
+        return FALSE;
+    }
+    conn = NewTlsConnection(NULL);
+    if (conn == NULL) {
+        CloseSocket(sock);
+        at_note("browser keepalive", FALSE, (STRPTR)"NewTlsConnection");
+        return FALSE;
+    }
+    rc = at_attach_socket(conn, sock, host, ATSSL_VERIFY_NONE, FALSE);
+    if (rc != 0) {
+        CloseSocket(sock);
+        DisposeTlsConnection(conn);
+        at_note_code("browser keepalive attach", rc);
+        return FALSE;
+    }
+
+    for (i = 0; i < AT_BROWSER_PATHS; i++) {
+        char hop[48];
+
+        sprintf(hop, "keepalive GET %lu", (unsigned long)(i + 1UL));
+        rc = at_browser_write_get(conn, host, (STRPTR)paths[i], TRUE);
+        if (!at_tls_ok(rc)) {
+            TlsShutdown(conn);
+            CloseSocket(sock);
+            DisposeTlsConnection(conn);
+            at_note_code(hop, rc);
+            return FALSE;
+        }
+        body = NULL;
+        blen = 0;
+        rc = at_browser_drain_body(conn, &body, &blen, TRUE);
+        at_dbg("%s path=%s bytes=%lu", hop, paths[i], (unsigned long)blen);
+        free(body);
+        if (rc < 0) {
+            TlsShutdown(conn);
+            CloseSocket(sock);
+            DisposeTlsConnection(conn);
+            at_note(hop, FALSE, (STRPTR)"drain");
+            return FALSE;
+        }
+        if (!at_memlist_probe(hop)) {
+            TlsShutdown(conn);
+            CloseSocket(sock);
+            DisposeTlsConnection(conn);
+            return FALSE;
+        }
+        /*
+         * HTTP/1.1 responses without Content-Length may leave the parser
+         * stuck; if the peer closed, stop the pipeline as success so far.
+         */
+        if (blen == 0UL && i > 0UL) {
+            break;
+        }
+    }
+
+    TlsShutdown(conn);
+    CloseSocket(sock);
+    DisposeTlsConnection(conn);
+    if (!at_memlist_probe((STRPTR)"keepalive after")) {
+        return FALSE;
+    }
+    at_note("browser keepalive pipeline", TRUE, NULL);
+    return TRUE;
+}
+
+#ifdef ATLS_TEST_USE_AMIHTTP
+/*
+ * Exact NamiNetOpen / nami_perform_sync shape through amihttp.library
+ * (which opens amitls for HTTPS).  VERIFY_NONE + keepalive + drain body.
+ */
+static UBYTE *
+at_amihttp_read_body(struct HttpTransaction *txn, ULONG *outLen)
+{
+    UBYTE *buf;
+    ULONG alloc;
+    ULONG used;
+    LONG n;
+
+    if (outLen != NULL) {
+        *outLen = 0;
+    }
+    if (txn == NULL) {
+        return NULL;
+    }
+    buf = NULL;
+    alloc = 0;
+    used = 0;
+    for (;;) {
+        if (used + AT_BROWSER_READ_CHUNK + 1UL > alloc) {
+            ULONG na;
+            UBYTE *nb;
+
+            na = alloc == 0UL ? 8192UL : alloc * 2UL;
+            if (na < used + AT_BROWSER_READ_CHUNK + 1UL) {
+                na = used + AT_BROWSER_READ_CHUNK + 1UL;
+            }
+            if (na > AT_BROWSER_BODY_CAP) {
+                na = AT_BROWSER_BODY_CAP;
+            }
+            if (na <= used + 1UL) {
+                break;
+            }
+            nb = (UBYTE *)realloc(buf, (size_t)na);
+            if (nb == NULL) {
+                free(buf);
+                return NULL;
+            }
+            buf = nb;
+            alloc = na;
+        }
+        n = HttpTransactionReadBody(txn, buf + used, alloc - used - 1UL);
+        if (n < 0) {
+            free(buf);
+            return NULL;
+        }
+        if (n == 0) {
+            break;
+        }
+        used += (ULONG)n;
+        if (used + 1UL >= AT_BROWSER_BODY_CAP) {
+            break;
+        }
+    }
+    if (buf == NULL) {
+        return NULL;
+    }
+    buf[used] = '\0';
+    if (outLen != NULL) {
+        *outLen = used;
+    }
+    return buf;
+}
+
+static BOOL
+at_test_browser_amihttp(STRPTR host)
+{
+    struct HttpSession *session;
+    struct HttpTransaction *txn;
+    UBYTE *body;
+    ULONG blen;
+    LONG status;
+    LONG rv;
+    ULONG i;
+    char url[320];
+    static const char *paths[AT_BROWSER_PATHS];
+
+    paths[0] = "/";
+    paths[1] = "/";
+    paths[2] = "/robots.txt";
+    paths[3] = "/favicon.ico";
+    paths[4] = "/";
+
+    at_step("Nami/amihttp.library browser sim");
+    HttpBase = OpenLibrary((STRPTR)AMIHTTPNAME, AMIHTTPVERSION);
+    if (HttpBase == NULL) {
+        at_note("OpenLibrary(amihttp.library)", FALSE, (STRPTR)"not found");
+        return FALSE;
+    }
+    at_note("OpenLibrary(amihttp.library)", TRUE, NULL);
+    if (!at_memlist_probe((STRPTR)"amihttp after open")) {
+        CloseLibrary(HttpBase);
+        HttpBase = NULL;
+        return FALSE;
+    }
+
+    session = NewHttpSession();
+    if (session == NULL) {
+        at_note("NewHttpSession", FALSE, NULL);
+        CloseLibrary(HttpBase);
+        HttpBase = NULL;
+        return FALSE;
+    }
+    /* Mirror nami_session_configure (VERIFY_NONE, keepalive, no auto-redir). */
+    rv = SetHttpSessionAttrs(
+        session,
+        HTSA_USERAGENT, (ULONG)"ATlsTest/1.2 (Nami-sim; amihttp)",
+        HTSA_FOLLOW_REDIRECTS, (ULONG)FALSE,
+        HTSA_MAX_REDIRECTS, (ULONG)10,
+        HTSA_KEEPALIVE, (ULONG)TRUE,
+        HTSA_CONNECT_TIMEOUT, (ULONG)15,
+        HTSA_READ_TIMEOUT, (ULONG)30,
+        HTSA_TOTAL_TIMEOUT, (ULONG)45,
+        HTSA_SSL_VERIFY, (ULONG)HTSSL_VERIFY_NONE,
+        TAG_DONE);
+    if (!rv) {
+        at_note_code("SetHttpSessionAttrs", HttpError());
+        DisposeHttpSession(session);
+        CloseLibrary(HttpBase);
+        HttpBase = NULL;
+        return FALSE;
+    }
+
+    for (i = 0; i < AT_BROWSER_PATHS; i++) {
+        char label[64];
+
+        sprintf(label, "amihttp GET %lu", (unsigned long)(i + 1UL));
+        at_step(label);
+        sprintf(url, "https://%s%s", (char *)host, paths[i]);
+        at_dbg("%s %s", label, url);
+        if (!at_memlist_probe(label)) {
+            DisposeHttpSession(session);
+            CloseLibrary(HttpBase);
+            HttpBase = NULL;
+            return FALSE;
+        }
+        txn = NewHttpTransaction(session);
+        if (txn == NULL) {
+            at_note(label, FALSE, (STRPTR)"NewHttpTransaction");
+            DisposeHttpSession(session);
+            CloseLibrary(HttpBase);
+            HttpBase = NULL;
+            return FALSE;
+        }
+        rv = SetHttpTransactionAttrs(
+            txn,
+            HTTA_URL, (ULONG)url,
+            HTTA_METHOD, (ULONG)"GET",
+            TAG_DONE);
+        if (!rv) {
+            DisposeHttpTransaction(txn);
+            at_note_code(label, HttpError());
+            DisposeHttpSession(session);
+            CloseLibrary(HttpBase);
+            HttpBase = NULL;
+            return FALSE;
+        }
+        rv = HttpTransactionPerform(txn);
+        if (!rv) {
+            DisposeHttpTransaction(txn);
+            at_note_code(label, HttpError());
+            DisposeHttpSession(session);
+            CloseLibrary(HttpBase);
+            HttpBase = NULL;
+            return FALSE;
+        }
+        status = HttpTransactionGetStatusCode(txn);
+        body = at_amihttp_read_body(txn, &blen);
+        DisposeHttpTransaction(txn);
+        at_dbg("%s status=%ld bytes=%lu", label, (long)status,
+            (unsigned long)blen);
+        free(body);
+        if (!at_memlist_probe(label)) {
+            DisposeHttpSession(session);
+            CloseLibrary(HttpBase);
+            HttpBase = NULL;
+            return FALSE;
+        }
+        at_note(label, TRUE, (STRPTR)url);
+    }
+
+    DisposeHttpSession(session);
+    if (!at_memlist_probe((STRPTR)"amihttp after session")) {
+        CloseLibrary(HttpBase);
+        HttpBase = NULL;
+        return FALSE;
+    }
+    CloseLibrary(HttpBase);
+    HttpBase = NULL;
+    at_note("Nami/amihttp.library browser sim", TRUE, host);
+    return TRUE;
+}
+#endif /* ATLS_TEST_USE_AMIHTTP */
+
+static VOID
+at_test_browser_nami_sim(STRPTR host_arg)
+{
+    char hostbuf[256];
+    STRPTR host;
+    ULONG i;
+    BOOL ok;
+    static const char *paths[AT_BROWSER_PATHS];
+
+    paths[0] = "/";
+    paths[1] = "/";
+    paths[2] = "/robots.txt";
+    paths[3] = "/favicon.ico";
+    paths[4] = "/";
+
+    host = at_normalize_host(host_arg, hostbuf, (ULONG)sizeof(hostbuf));
+    if (host[0] == '\0') {
+        at_note("browser sim", FALSE, (STRPTR)"no host");
+        return;
+    }
+    at_dbg("browser host=%s", (char *)host);
+
+#ifdef ATLS_TEST_USE_AMIHTTP
+    /*
+     * Prefer the real Nami stack (amihttp opens amitls).  Fall through to
+     * the direct amitls sim if amihttp.library is missing.
+     */
+    if (at_test_browser_amihttp(host)) {
+        return;
+    }
+    at_log((STRPTR)"(amihttp path failed/missing; falling back to amitls sim)");
+#endif
+
+    at_step("Nami/amihttp browser sim (amitls)");
+    if (!at_ensure_test_socket()) {
+        return;
+    }
+    if (!at_ensure_task_attached()) {
+        return;
+    }
+    if (!at_memlist_probe((STRPTR)"browser session start")) {
+        TlsTaskDetach();
+        return;
+    }
+
+    /*
+     * Phase 1: sequential short connections — Nami document + subresource
+     * fetches when the keep-alive pool misses (or Connection: close).
+     */
+    ok = TRUE;
+    for (i = 0; i < AT_BROWSER_PATHS; i++) {
+        if (!at_browser_one_hop(host, (STRPTR)paths[i], i + 1UL)) {
+            ok = FALSE;
+            break;
+        }
+    }
+    if (ok) {
+        at_note("browser sequential hops", TRUE, NULL);
+    }
+
+    /*
+     * Phase 2: one TLS connection, several GETs — amihttp HTSA_KEEPALIVE
+     * pool reuse on the same host/scheme/port.
+     */
+    if (ok) {
+        if (!at_browser_keepalive_pipeline(host)) {
+            ok = FALSE;
+        }
+    }
+
+    if (!at_memlist_probe((STRPTR)"browser session end")) {
+        ok = FALSE;
+    }
+    TlsTaskDetach();
+
+    if (ok) {
+        at_note("Nami/amihttp browser sim", TRUE, host);
+    }
+}
+
+/*
+ * OpenLib / library-base LVOs: catch __asm A6 peeped to A0 and memlist
+ * smash before any live HTTPS.  AvailMem walks Exec's free list; a bad
+ * earlier FreeMem or OpenLib store Alerts here instead of mid-handshake.
+ */
+static VOID
+at_test_library_node(VOID)
+{
+    struct Library *lib;
+    char buf[96];
+
+    at_step("Library node fields");
+    lib = TlsBase;
+    if (lib == NULL) {
+        at_note("Library node", FALSE, (STRPTR)"NULL TlsBase");
+        return;
+    }
+    if (lib->lib_IdString == NULL
+        || strstr((char *)lib->lib_IdString, "amitls") == NULL) {
+        at_note("Library IdString", FALSE, lib->lib_IdString);
+        return;
+    }
+    at_note("Library IdString", TRUE, lib->lib_IdString);
+
+    if (lib->lib_Version < AMITLSVERSION) {
+        sprintf(buf, "version %u", (unsigned)lib->lib_Version);
+        at_note("Library Version", FALSE, (STRPTR)buf);
+        return;
+    }
+    at_note("Library Version", TRUE, NULL);
+
+    if (lib->lib_NegSize < 6 || (lib->lib_NegSize & 1) != 0
+        || lib->lib_PosSize < (UWORD)sizeof(struct Library)
+        || (lib->lib_PosSize & 1) != 0) {
+        sprintf(buf, "neg=%u pos=%u", (unsigned)lib->lib_NegSize,
+            (unsigned)lib->lib_PosSize);
+        at_note("Library NegSize/PosSize", FALSE, (STRPTR)buf);
+        return;
+    }
+    at_note("Library NegSize/PosSize", TRUE, NULL);
+
+    if (lib->lib_OpenCnt < 1) {
+        at_note("Library OpenCnt", FALSE, (STRPTR)"<1");
+        return;
+    }
+    at_note("Library OpenCnt", TRUE, NULL);
+}
+
+static VOID
+at_test_nested_open(VOID)
+{
+    struct Library *again;
+    UWORD before;
+    UWORD mid;
+    UWORD after;
+
+    at_step("Nested OpenLibrary OpenCnt");
+    before = TlsBase->lib_OpenCnt;
+    again = OpenLibrary((STRPTR)AMITLSNAME, AMITLSVERSION);
+    if (again == NULL) {
+        at_note("Nested OpenLibrary", FALSE, (STRPTR)"NULL");
+        return;
+    }
+    if (again != TlsBase) {
+        at_note("Nested OpenLibrary same base", FALSE, NULL);
+        CloseLibrary(again);
+        return;
+    }
+    mid = TlsBase->lib_OpenCnt;
+    if (mid != (UWORD)(before + 1)) {
+        char buf[64];
+
+        sprintf(buf, "before=%u mid=%u", (unsigned)before, (unsigned)mid);
+        at_note("Nested OpenCnt bump", FALSE, (STRPTR)buf);
+        CloseLibrary(again);
+        return;
+    }
+    CloseLibrary(again);
+    after = TlsBase->lib_OpenCnt;
+    if (after != before) {
+        char buf[64];
+
+        sprintf(buf, "before=%u after=%u", (unsigned)before, (unsigned)after);
+        at_note("Nested OpenCnt restore", FALSE, (STRPTR)buf);
+        return;
+    }
+    at_note("Nested OpenLibrary OpenCnt", TRUE, NULL);
+}
+
+static VOID
+at_test_libbase_lvos(VOID)
+{
+    struct TagItem tags[2];
+    LONG rc;
+
+    at_step("A6 libbase LVOs (TlsBaseTagsA / TlsError)");
+    tags[0].ti_Tag = ATBT_SSL_VERIFY;
+    tags[0].ti_Data = (ULONG)ATSSL_VERIFY_PEER;
+    tags[1].ti_Tag = TAG_DONE;
+    tags[1].ti_Data = 0;
+    rc = TlsBaseTagsA(tags);
+    if (rc != 0) {
+        at_note_code("TlsBaseTagsA (PEER)", rc);
+        return;
+    }
+    if (TlsError() != 0) {
+        at_note_code("TlsError after tags", TlsError());
+        return;
+    }
+    /* Force a bootstrap error through an A6-bearing LVO, then clear it. */
+    rc = SetTlsContextAttrsA(NULL, tags);
+    if (rc != ERROR_TLS_INVALID_HANDLE) {
+        at_note_code("SetTlsContextAttrsA(NULL)", rc);
+        return;
+    }
+    if (TlsError() != ERROR_TLS_INVALID_HANDLE) {
+        at_note_code("TlsError after bad attrs", TlsError());
+        return;
+    }
+    tags[0].ti_Data = (ULONG)ATSSL_VERIFY_NONE;
+    rc = TlsBaseTagsA(tags);
+    if (rc != 0 || TlsError() != 0) {
+        at_note_code("TlsBaseTagsA clear", rc != 0 ? rc : TlsError());
+        return;
+    }
+    at_note("A6 libbase LVOs", TRUE, (STRPTR)"tags+TlsError");
+}
+
+static VOID
+at_test_memlist_churn(VOID)
+{
+    ULONG free0;
+    ULONG large0;
+    ULONG free1;
+    ULONG large1;
+    struct TlsContext *ctx;
+    struct TlsConnection *conn;
+    int i;
+
+    at_step("Memlist churn + AvailMem");
+    free0 = AvailMem(MEMF_ANY);
+    large0 = AvailMem(MEMF_ANY | MEMF_LARGEST);
+    at_dbg("AvailMem before churn free=%lu largest=%lu",
+        (unsigned long)free0, (unsigned long)large0);
+    if (free0 == 0UL) {
+        at_note("AvailMem before churn", FALSE, (STRPTR)"zero free");
+        return;
+    }
+    if (large0 == 0UL || large0 > free0) {
+        at_note("AvailMem before churn", FALSE, (STRPTR)"largest");
+        return;
+    }
+
+    for (i = 0; i < 32; i++) {
+        ctx = NewTlsContextA(NULL);
+        if (ctx == NULL) {
+            at_note("Memlist NewTlsContext", FALSE, NULL);
+            return;
+        }
+        DisposeTlsContext(ctx);
+    }
+
+    if (!at_ensure_task_attached()) {
+        return;
+    }
+    for (i = 0; i < 16; i++) {
+        conn = NewTlsConnection(NULL);
+        if (conn == NULL) {
+            TlsTaskDetach();
+            at_note("Memlist NewTlsConnection", FALSE, NULL);
+            return;
+        }
+        DisposeTlsConnection(conn);
+    }
+    TlsTaskDetach();
+
+    /*
+     * Exec walks the free list here.  A smashed header from OpenLib or a
+     * bad FreeMem trips the sanity Alert instead of returning quietly.
+     */
+    free1 = AvailMem(MEMF_ANY);
+    large1 = AvailMem(MEMF_ANY | MEMF_LARGEST);
+    at_dbg("AvailMem after churn free=%lu largest=%lu",
+        (unsigned long)free1, (unsigned long)large1);
+    if (free1 == 0UL || large1 == 0UL || large1 > free1) {
+        at_note("AvailMem after churn", FALSE, (STRPTR)"corrupt/empty");
+        return;
+    }
+    if (free0 > free1 + (256UL * 1024UL)) {
+        at_note("AvailMem after churn", FALSE, (STRPTR)"large leak");
+        return;
+    }
+    at_note("Memlist churn + AvailMem", TRUE, NULL);
+}
+
+static VOID
+at_test_engine_entropy_avail(VOID)
+{
+    ULONG free0;
+    ULONG large0;
+    ULONG free1;
+    ULONG large1;
+    struct TlsConnection *conn;
+    LONG rc;
+
+    at_step("Engine attach AvailMem (entropy path)");
+    free0 = AvailMem(MEMF_ANY);
+    large0 = AvailMem(MEMF_ANY | MEMF_LARGEST);
+    if (free0 == 0UL || large0 == 0UL) {
+        at_note("AvailMem before engine", FALSE, (STRPTR)"zero");
+        return;
+    }
+
+    if (!at_ensure_task_attached()) {
+        return;
+    }
+    conn = NewTlsConnection(NULL);
+    if (conn == NULL) {
+        TlsTaskDetach();
+        at_note("Engine NewTlsConnection", FALSE, (STRPTR)"NULL");
+        return;
+    }
+    /*
+     * TlsAttachSocket runs atls_engine_attach → Mbed TLS setup → platform
+     * get_entropy → AvailMem.  That is the same call site that Alerts when
+     * the free list was smashed earlier (or during setup itself).
+     */
+    rc = at_attach_socket(conn, 1, (STRPTR)"localhost", ATSSL_VERIFY_NONE, FALSE);
+    free1 = AvailMem(MEMF_ANY);
+    large1 = AvailMem(MEMF_ANY | MEMF_LARGEST);
+    at_dbg("attach rc=%ld AvailMem free=%lu largest=%lu",
+        (long)rc, (unsigned long)free1, (unsigned long)large1);
+
+    DisposeTlsConnection(conn);
+    TlsTaskDetach();
+
+    if (free1 == 0UL || large1 == 0UL || large1 > free1) {
+        at_note("Engine AvailMem after attach", FALSE, (STRPTR)"corrupt/empty");
+        return;
+    }
+    /*
+     * Attach may fail on dummy fd=1 after setup; success or a clean TLS
+     * error both prove entropy/AvailMem ran without an Alert.
+     */
+    if (rc != 0 && rc != ERROR_TLS_HANDSHAKE && rc != ERROR_TLS_IO
+        && rc != ERROR_TLS_CONNECT_FAILED && rc != ERROR_TLS_WRITE_FAILED
+        && rc != ERROR_TLS_OUT_OF_MEMORY) {
+        at_note_code("Engine attach", rc);
+        return;
+    }
+    at_note("Engine attach AvailMem", TRUE, (STRPTR)"entropy walked memlist");
+}
+
+static VOID
+at_test_reopen_library(VOID)
+{
+    UWORD ver_before;
+    char id_copy[96];
+
+    at_step("CloseLibrary + OpenLibrary reopen");
+    ver_before = TlsBase->lib_Version;
+    id_copy[0] = '\0';
+    if (TlsBase->lib_IdString != NULL) {
+        strncpy(id_copy, (char *)TlsBase->lib_IdString, sizeof(id_copy) - 1);
+        id_copy[sizeof(id_copy) - 1] = '\0';
+    }
+    CloseLibrary(TlsBase);
+    TlsBase = NULL;
+
+    TlsBase = OpenLibrary((STRPTR)AMITLSNAME, AMITLSVERSION);
+    if (TlsBase == NULL) {
+        at_note("Reopen amitls.library", FALSE, (STRPTR)"NULL");
+        return;
+    }
+    if (TlsBase->lib_OpenCnt < 1) {
+        at_note("Reopen OpenCnt", FALSE, (STRPTR)"<1");
+        return;
+    }
+    if (TlsBase->lib_Version != ver_before) {
+        at_note("Reopen Version", FALSE, NULL);
+        return;
+    }
+    if (TlsBase->lib_IdString == NULL
+        || strstr((char *)TlsBase->lib_IdString, "amitls") == NULL) {
+        at_note("Reopen IdString", FALSE, TlsBase->lib_IdString);
+        return;
+    }
+    if (id_copy[0] != '\0'
+        && strcmp((char *)TlsBase->lib_IdString, id_copy) != 0) {
+        at_note("Reopen IdString match", FALSE, TlsBase->lib_IdString);
+        return;
+    }
+    at_note("Close+OpenLibrary reopen", TRUE, NULL);
+}
+
 static VOID
 at_run_offline(VOID)
 {
@@ -2127,13 +3162,24 @@ at_run_offline(VOID)
     if (!at_install_test_ca()) {
         at_log((STRPTR)"(test CA install to RAM: failed; try testdata/)");
     }
+    at_test_library_node();
+    at_test_nested_open();
+    at_test_libbase_lvos();
+    /*
+     * Require-task check before memlist/engine (those call TlsTaskAttach).
+     * CloseLibrary does not Expunge without LIBF_DELEXP, so a leftover task
+     * record survives reopen and would make this check succeed wrongly.
+     */
+    at_test_attach_requires_task();
+    at_test_memlist_churn();
+    at_test_engine_entropy_avail();
+    at_test_reopen_library();
     at_test_error_strings();
     at_test_base_tags();
     at_test_task_attach();
     at_test_task_refcount();
     at_test_context();
     at_test_context_ca_path();
-    at_test_attach_requires_task();
     at_test_dual_connections();
     at_test_connection_handles();
     at_test_tls_ok_semantics();
@@ -2163,6 +3209,8 @@ main(int argc, char **argv)
     at_bench_mode = FALSE;
     at_bench_only = FALSE;
     at_bench_iters = 3UL;
+    at_browser_mode = FALSE;
+    at_browser_only = FALSE;
     at_ca_path = NULL;
     at_live_verify = FALSE;
     live_host = NULL;
@@ -2177,6 +3225,11 @@ main(int argc, char **argv)
         } else if (argv[i] != NULL && strcmp(argv[i], "-bench-only") == 0) {
             at_bench_mode = TRUE;
             at_bench_only = TRUE;
+        } else if (argv[i] != NULL && strcmp(argv[i], "-browser-only") == 0) {
+            at_browser_mode = TRUE;
+            at_browser_only = TRUE;
+        } else if (argv[i] != NULL && strcmp(argv[i], "-browser") == 0) {
+            at_browser_mode = TRUE;
         } else if (argv[i] != NULL && strcmp(argv[i], "-bench") == 0) {
             at_bench_mode = TRUE;
             if (i + 1 < argc && argv[i + 1] != NULL
@@ -2206,8 +3259,11 @@ main(int argc, char **argv)
     }
 
     if (!at_quiet && !at_bench_only) {
-        at_printf("ATlsTest: amitls.library smoke harness%s\n",
-            at_verbose ? (STRPTR)" (verbose)" : (STRPTR)"");
+        at_printf("ATlsTest: 1.4 smoke harness%s%s%s\n",
+            at_verbose ? (STRPTR)" (verbose)" : (STRPTR)"",
+            at_browser_only ? (STRPTR)" [browser-only]" :
+                (at_browser_mode ? (STRPTR)" [browser]" : (STRPTR)""),
+            live_host != NULL ? (STRPTR)" +live" : (STRPTR)"");
     }
 
     if (!at_open_libs()) {
@@ -2225,24 +3281,45 @@ main(int argc, char **argv)
         return 0;
     }
 
-    at_run_offline();
+    if (!at_browser_only) {
+        at_run_offline();
+    }
 
     if (live_host != NULL) {
         BOOL live_ok;
 
-        live_ok = FALSE;
-        if (at_live_verify && at_ca_path != NULL) {
-            live_ok = at_https_exchange(live_host, ATSSL_VERIFY_PEER, at_ca_path,
-                (STRPTR)"HTTPS GET verified", TRUE, TRUE);
+        /*
+         * Any hostname run includes the Nami-shaped multi-fetch stress
+         * (-browser / -browser-only still force it alone or skip offline).
+         * A plain "ATlsTest www.google.com" must hit that path; the old
+         * single-GET live suite alone did not reproduce browser memlist
+         * damage.
+         */
+        if (at_browser_only) {
+            at_test_browser_nami_sim(live_host);
         } else {
-            live_ok = at_https_exchange(live_host, ATSSL_VERIFY_NONE, NULL,
-                (STRPTR)"HTTPS GET", TRUE, TRUE);
+            live_ok = FALSE;
+            if (!at_browser_mode) {
+                if (at_live_verify && at_ca_path != NULL) {
+                    live_ok = at_https_exchange(live_host, ATSSL_VERIFY_PEER,
+                        at_ca_path, (STRPTR)"HTTPS GET verified", TRUE, TRUE);
+                } else {
+                    live_ok = at_https_exchange(live_host, ATSSL_VERIFY_NONE,
+                        NULL, (STRPTR)"HTTPS GET", TRUE, TRUE);
+                }
+                if (!at_live_verify || live_ok) {
+                    at_test_https_wrong_ca(live_host);
+                    at_test_https_dual(live_host);
+                } else if (!at_quiet) {
+                    at_log((STRPTR)
+                        "(skip wrong-CA/dual live after verify failure)");
+                }
+            }
+            at_test_browser_nami_sim(live_host);
         }
-        if (!at_live_verify || live_ok) {
-            at_test_https_wrong_ca(live_host);
-            at_test_https_dual(live_host);
-        } else if (!at_quiet) {
-            at_log((STRPTR)"(skip wrong-CA/dual live after verify failure)");
+    } else if (at_browser_mode) {
+        if (!at_quiet) {
+            at_printf("ATlsTest: -browser needs a hostname\n");
         }
     } else if (!at_quiet) {
         at_printf("ATlsTest: (skip live HTTPS; pass hostname as argv)\n");
