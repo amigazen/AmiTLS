@@ -20,6 +20,7 @@
 
 #include "private/atls_internal.h"
 #include "atls_trust.h"
+#include "atls_socket.h"
 #include "compiler.h"
 #include "amitls_funcs.h"
 
@@ -612,4 +613,63 @@ VOID __ASM__ __SAVE_DS__ TlsClearTrustedCerts(__REG__(a6, struct AmiTlsBase *lib
         TlsBase->atb_CABundlePath = NULL;
         atls_set_error(TlsBase, 0);
     }
+}
+
+LONG __ASM__ __SAVE_DS__ TlsGetPeerCertInfo(__REG__(a0, struct TlsConnection *conn),
+    __REG__(a1, struct TlsPeerCertInfo *info), __REG__(a6, struct AmiTlsBase *libbase))
+{
+    atls_lvo_bind(libbase);
+    if (conn == NULL || info == NULL) {
+        if (TlsBase != NULL) {
+            atls_set_error(TlsBase, ERROR_TLS_INVALID_HANDLE);
+        }
+        return ERROR_TLS_INVALID_HANDLE;
+    }
+    return atls_engine_peer_cert_info(conn, 0, info);
+}
+
+VOID __ASM__ __SAVE_DS__ TlsPeerCertInfoFree(__REG__(a0, struct TlsPeerCertInfo *info))
+{
+    atls_peer_cert_info_clear(info);
+}
+
+LONG __ASM__ __SAVE_DS__ TlsGetSessionInfo(__REG__(a0, struct TlsConnection *conn),
+    __REG__(a1, struct TlsSessionInfo *info), __REG__(a6, struct AmiTlsBase *libbase))
+{
+    atls_lvo_bind(libbase);
+    if (conn == NULL || info == NULL) {
+        if (TlsBase != NULL) {
+            atls_set_error(TlsBase, ERROR_TLS_INVALID_HANDLE);
+        }
+        return ERROR_TLS_INVALID_HANDLE;
+    }
+    return atls_engine_session_info(conn, info);
+}
+
+VOID __ASM__ __SAVE_DS__ TlsSessionInfoFree(__REG__(a0, struct TlsSessionInfo *info))
+{
+    atls_session_info_clear(info);
+}
+
+ULONG __ASM__ __SAVE_DS__ TlsGetPeerCertChainCount(
+    __REG__(a0, struct TlsConnection *conn))
+{
+    if (conn == NULL) {
+        return 0;
+    }
+    return atls_engine_peer_cert_count(conn);
+}
+
+LONG __ASM__ __SAVE_DS__ TlsGetPeerCertChain(__REG__(a0, struct TlsConnection *conn),
+    __REG__(d0, ULONG index), __REG__(a1, struct TlsPeerCertInfo *info),
+    __REG__(a6, struct AmiTlsBase *libbase))
+{
+    atls_lvo_bind(libbase);
+    if (conn == NULL || info == NULL) {
+        if (TlsBase != NULL) {
+            atls_set_error(TlsBase, ERROR_TLS_INVALID_HANDLE);
+        }
+        return ERROR_TLS_INVALID_HANDLE;
+    }
+    return atls_engine_peer_cert_info(conn, index, info);
 }

@@ -1,0 +1,87 @@
+# Makefile.host - build the amitls Wasm kernel on Linux (GNU make)
+#
+#     make -f Makefile.host [WARP=<WARP>/Source]
+#
+# Produces amitls.wasm.  Copy it next to this file on the Amiga and run
+# smake there: vasmm68k_mot incbins it (amitls_wasm.s).
+#
+# Needs clang with the WebAssembly target, wasm-ld (package lld), python3,
+# and WARP's kernel/ and tools/ directories.  WARP defaults to a checkout
+# beside AmiTLS.
+#
+# The kernel is the Mbed TLS of the AC build: the same vendored sources, the
+# same source list (mbedtls_port/mbedtls_sources.mk) and the same
+# configuration.  ATLS_ASM_BIGNUM is not defined, so the big-number loops are
+# the C ones.
+
+CLANG    ?= clang
+WARP     ?= ../../../../WARP/Source
+WARPBIND ?= $(WARP)/tools/warpbind
+
+LIBSRC := ..
+PORT   := $(LIBSRC)/mbedtls_port
+MBDIR  := $(LIBSRC)/third_party/mbedtls
+OBJDIR := obj-wasm
+TARGET := amitls.wasm
+
+include $(PORT)/mbedtls_sources.mk
+
+# The shims come first: they are the only C library headers there are.  The
+# compiler's own stddef.h, stdint.h, stdarg.h and limits.h follow.
+INC = -Ishim -Iinc -I. -I$(PORT)/inc -I$(PORT) -I$(WARP)/kernel \
+      -I$(MBDIR)/include -I$(MBDIR)/library \
+      -I$(MBDIR)/tf-psa-crypto/include \
+      -I$(MBDIR)/tf-psa-crypto/core \
+      -I$(MBDIR)/tf-psa-crypto/drivers/builtin/include \
+      -I$(MBDIR)/tf-psa-crypto/drivers/builtin/src \
+      -I$(MBDIR)/tf-psa-crypto/drivers/pqcp/include \
+      -I$(MBDIR)/tf-psa-crypto/dispatch \
+      -I$(MBDIR)/tf-psa-crypto/extras \
+      -I$(MBDIR)/tf-psa-crypto/platform \
+      -I$(MBDIR)/tf-psa-crypto/utilities
+
+WASMFLAGS = --target=wasm32 -mcpu=mvp -msign-ext -O2 -std=gnu99 \
+            -ffreestanding -nostdlib $(INC)
+
+# --stack-first puts the C stack below the data, so an overflow traps instead
+# of overwriting it.  Certificate checks need far more than the 64K default
+# leaves to spare.
+LDFLAGS = -Wl,--no-entry -Wl,--strip-all -Wl,--allow-undefined \
+          -Wl,--stack-first -Wl,-z,stack-size=131072
+
+OWN_OBJS = $(OBJDIR)/atls_kernel.o $(OBJDIR)/atls_krt.o \
+           $(OBJDIR)/atls_mbedtls_libc.o $(OBJDIR)/warpkernel.o
+
+CONFIG = inc/psa/crypto_config.h $(PORT)/config-amitls.h \
+         $(PORT)/crypto-config-amitls.h Makefile.host
+
+vpath %.c $(addprefix $(LIBSRC)/,$(MBEDTLS_SRCDIRS))
+
+all: $(TARGET)
+
+$(TARGET): $(OWN_OBJS) $(MBEDTLS_OBJS)
+	$(CLANG) --target=wasm32 -nostdlib $(LDFLAGS) -o $@ $^
+	$(WARPBIND) --check $@ || { rm -f $@; exit 1; }
+
+$(OBJDIR):
+	mkdir -p $(OBJDIR)
+
+$(OBJDIR)/atls_kernel.o: atls_kernel.c atls_kabi.h atls_krt.h $(CONFIG) | $(OBJDIR)
+	$(CLANG) $(WASMFLAGS) -Wall -c -o $@ $<
+
+$(OBJDIR)/atls_krt.o: atls_krt.c atls_krt.h $(CONFIG) | $(OBJDIR)
+	$(CLANG) $(WASMFLAGS) -Wall -c -o $@ $<
+
+$(OBJDIR)/atls_mbedtls_libc.o: $(PORT)/atls_mbedtls_libc.c $(CONFIG) | $(OBJDIR)
+	$(CLANG) $(WASMFLAGS) -c -o $@ $<
+
+$(OBJDIR)/warpkernel.o: $(WARP)/kernel/warpkernel.c | $(OBJDIR)
+	$(CLANG) $(WASMFLAGS) -c -o $@ $<
+
+$(MBEDTLS_OBJS): $(OBJDIR)/%.o: %.c $(CONFIG) | $(OBJDIR)
+	$(CLANG) $(WASMFLAGS) -c -o $@ $<
+
+clean:
+	rm -rf $(OBJDIR) $(TARGET)
+
+.PHONY: all clean

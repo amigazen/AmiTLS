@@ -38,10 +38,17 @@ _LVOTlsGetLastError equ -120
 _LVOTlsGetCertVerifyDetail equ -126
 _LVOTlsGetPeerCert equ -132
 _LVOTlsPeerCertFree equ -138
-** Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags; no implicit
-** default path.  TlsLoadCABundle() sets the library-base path (same as ATBT).
+** Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags.  When unset,
+** amitls loads a certificate file under Assets:Certs/.
+** TlsLoadCABundle() sets the library-base path (same as ATBT).
 _LVOTlsLoadCABundle equ -144
 _LVOTlsAddTrustedCert equ -150
 _LVOTlsClearTrustedCerts equ -156
 _LVOTlsHandshake equ -162
-
+** Tier 4 - Certificate inspector / session summary (V2).
+_LVOTlsGetPeerCertInfo equ -168
+_LVOTlsPeerCertInfoFree equ -174
+_LVOTlsGetSessionInfo equ -180
+_LVOTlsSessionInfoFree equ -186
+_LVOTlsGetPeerCertChainCount equ -192
+_LVOTlsGetPeerCertChain equ -198

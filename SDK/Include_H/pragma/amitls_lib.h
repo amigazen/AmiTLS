@@ -63,12 +63,22 @@
 #pragma amicall(TlsBase, 0x84, TlsGetPeerCert(a0,a1))
 #pragma amicall(TlsBase, 0x8A, TlsPeerCertFree(a0))
 
-/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags; no implicit */
-/* default path.  TlsLoadCABundle() sets the library-base path (same as ATBT). */
+/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags.  When unset, */
+/* amitls loads a certificate file under Assets:Certs/. */
+/* TlsLoadCABundle() sets the library-base path (same as ATBT). */
 
 #pragma amicall(TlsBase, 0x90, TlsLoadCABundle(a0))
 #pragma amicall(TlsBase, 0x96, TlsAddTrustedCert(a0,d0,d1))
 #pragma amicall(TlsBase, 0x9C, TlsClearTrustedCerts())
 #pragma amicall(TlsBase, 0xA2, TlsHandshake(a0,d0))
+
+/* Tier 4 - Certificate inspector / session summary (V2). */
+
+#pragma amicall(TlsBase, 0xA8, TlsGetPeerCertInfo(a0,a1))
+#pragma amicall(TlsBase, 0xAE, TlsPeerCertInfoFree(a0))
+#pragma amicall(TlsBase, 0xB4, TlsGetSessionInfo(a0,a1))
+#pragma amicall(TlsBase, 0xBA, TlsSessionInfoFree(a0))
+#pragma amicall(TlsBase, 0xC0, TlsGetPeerCertChainCount(a0))
+#pragma amicall(TlsBase, 0xC6, TlsGetPeerCertChain(a0,d0,a1))
 
 #endif /* PRAGMA_AMITLS_LIB_H */

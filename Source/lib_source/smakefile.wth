@@ -3,6 +3,7 @@ FROM     StartUp.o
          libbases.o
          amitls_funcs.o
          atls_alloc.o
+         atls_ca_default.o
          atls_error.o
          atls_task.o
          atls_socket.o

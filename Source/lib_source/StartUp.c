@@ -103,12 +103,31 @@ APTR FuncTab[] = {
     (APTR)TlsAddTrustedCert,
     (APTR)TlsClearTrustedCerts,
     (APTR)TlsHandshake,
+    /* Tier 4 - certificate inspector (ABI v2; append-only) */
+    (APTR)TlsGetPeerCertInfo,
+    (APTR)TlsPeerCertInfoFree,
+    (APTR)TlsGetSessionInfo,
+    (APTR)TlsSessionInfoFree,
+    (APTR)TlsGetPeerCertChainCount,
+    (APTR)TlsGetPeerCertChain,
     (APTR)((LONG)-1)
 };
 
 LONG __ASM__ LibStart(void)
 {
     return -1;
+}
+
+/*
+ * Exec does not free the base of a library whose init function fails.  The
+ * WARP build fails here whenever warp.library is not installed.
+ */
+static VOID
+atls_free_base(struct AmiTlsBase *base)
+{
+    TlsBase = NULL;
+    FreeMem((APTR)((BYTE *)base - base->atb_LibNode.lib_NegSize),
+        base->atb_LibNode.lib_NegSize + base->atb_LibNode.lib_PosSize);
 }
 
 struct AmiTlsBase * __ASM__ __SAVE_DS__ InitLib(
@@ -129,8 +148,11 @@ struct AmiTlsBase * __ASM__ __SAVE_DS__ InitLib(
     base->atb_LastError = 0;
     base->atb_SslVerify = ATSSL_VERIFY_PEER;
     base->atb_SocketOpenCount = 0;
+    base->atb_DefaultCaPath = NULL;
+    base->atb_DefaultCaTried = FALSE;
 
     if (L_OpenLibs(base) != 0) {
+        atls_free_base(base);
         return (struct AmiTlsBase *)NULL;
     }
 
@@ -140,6 +162,7 @@ struct AmiTlsBase * __ASM__ __SAVE_DS__ InitLib(
 
     if (atls_engine_libinit(base) != 0) {
         L_CloseLibs();
+        atls_free_base(base);
         return (struct AmiTlsBase *)NULL;
     }
 
@@ -161,6 +184,13 @@ SEGLISTPTR __ASM__ __SAVE_DS__ CloseLib(__REG__(a6, struct AmiTlsBase *base))
 BPTR __ASM__ __SAVE_DS__ CloseLib(__REG__(a6, struct AmiTlsBase *base))
 #endif
 {
+#ifdef ATLS_ENGINE_WASM
+    /* May Wait(), so while the open count still keeps the library loaded */
+    if (base->atb_LibNode.lib_OpenCnt == 1) {
+        atls_wasm_idle(base);
+    }
+#endif
+
     base->atb_LibNode.lib_OpenCnt--;
 
     if (base->atb_LibNode.lib_OpenCnt == 0) {

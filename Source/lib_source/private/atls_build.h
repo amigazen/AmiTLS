@@ -8,10 +8,10 @@
 #ifndef ATLS_PRIVATE_ATLS_BUILD_H
 #define ATLS_PRIVATE_ATLS_BUILD_H
 
-#define ATLS_LIB_VERSION   1
-#define ATLS_LIB_REVISION  2
-#define ATLS_BUILD_ID      20260628L
-#define ATLS_BUILD_ID_STR  "20260628"
+#define ATLS_LIB_VERSION   2
+#define ATLS_LIB_REVISION  0
+#define ATLS_BUILD_ID      20261205L
+#define ATLS_BUILD_ID_STR  "20261205"
 
 /*
  * BearSSL X.509 dates use days since 1978-01-01 via Amiga DateStamp, mapped

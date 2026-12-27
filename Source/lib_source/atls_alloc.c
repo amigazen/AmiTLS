@@ -83,3 +83,55 @@ atls_peer_cert_copy(struct TlsPeerCert *dst, struct TlsConnection *conn)
     dst->tpc_Serial = atls_strdup(conn->tc_CertSerial);
     dst->tpc_VerifyResult = conn->tc_CertVerifyResult;
 }
+
+VOID
+atls_peer_cert_info_clear(struct TlsPeerCertInfo *info)
+{
+    if (info == NULL) {
+        return;
+    }
+    atls_free_str(info->tpi_Subject);
+    atls_free_str(info->tpi_Issuer);
+    atls_free_str(info->tpi_CommonName);
+    atls_free_str(info->tpi_NotBefore);
+    atls_free_str(info->tpi_NotAfter);
+    atls_free_str(info->tpi_Serial);
+    atls_free_str(info->tpi_SubjectAltNames);
+    atls_free_str(info->tpi_SignatureAlg);
+    atls_free_str(info->tpi_PublicKeyAlg);
+    atls_free_str(info->tpi_FingerprintSHA256);
+    if (info->tpi_Der != NULL) {
+        FreeVec(info->tpi_Der);
+    }
+    info->tpi_Subject = NULL;
+    info->tpi_Issuer = NULL;
+    info->tpi_CommonName = NULL;
+    info->tpi_NotBefore = NULL;
+    info->tpi_NotAfter = NULL;
+    info->tpi_Serial = NULL;
+    info->tpi_SubjectAltNames = NULL;
+    info->tpi_SignatureAlg = NULL;
+    info->tpi_PublicKeyAlg = NULL;
+    info->tpi_FingerprintSHA256 = NULL;
+    info->tpi_Der = NULL;
+    info->tpi_DerLen = 0;
+    info->tpi_PublicKeyBits = 0;
+    info->tpi_VerifyResult = 0;
+    info->tpi_Index = 0;
+}
+
+VOID
+atls_session_info_clear(struct TlsSessionInfo *info)
+{
+    if (info == NULL) {
+        return;
+    }
+    atls_free_str(info->tsi_Protocol);
+    atls_free_str(info->tsi_CipherSuite);
+    atls_free_str(info->tsi_Alpn);
+    atls_free_str(info->tsi_Hostname);
+    info->tsi_Protocol = NULL;
+    info->tsi_CipherSuite = NULL;
+    info->tsi_Alpn = NULL;
+    info->tsi_Hostname = NULL;
+}

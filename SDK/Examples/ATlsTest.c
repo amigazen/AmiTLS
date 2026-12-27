@@ -1941,6 +1941,10 @@ at_https_exchange(STRPTR host_arg, ULONG verify, STRPTR ca_path, STRPTR label,
 
     if (probe_peer_cert) {
         struct TlsPeerCert cert;
+        struct TlsPeerCertInfo info;
+        struct TlsSessionInfo sess;
+        ULONG chain_n;
+        ULONG ci;
 
         memset(&cert, 0, sizeof(cert));
         rc = TlsGetPeerCert(conn, &cert);
@@ -1952,6 +1956,46 @@ at_https_exchange(STRPTR host_arg, ULONG verify, STRPTR ca_path, STRPTR label,
             at_note_code("TlsGetPeerCert (live)", rc);
         }
         TlsPeerCertFree(&cert);
+
+        memset(&info, 0, sizeof(info));
+        rc = TlsGetPeerCertInfo(conn, &info);
+        at_dbg("TlsGetPeerCertInfo -> %ld der=%lu bits=%lu",
+            (long)rc, (unsigned long)info.tpi_DerLen,
+            (unsigned long)info.tpi_PublicKeyBits);
+        if (rc == 0) {
+            at_note("TlsGetPeerCertInfo (live)", TRUE,
+                info.tpi_FingerprintSHA256 ?
+                    info.tpi_FingerprintSHA256 : (STRPTR)"(no fp)");
+        } else {
+            at_note_code("TlsGetPeerCertInfo (live)", rc);
+        }
+        TlsPeerCertInfoFree(&info);
+
+        chain_n = TlsGetPeerCertChainCount(conn);
+        at_dbg("TlsGetPeerCertChainCount -> %lu", (unsigned long)chain_n);
+        for (ci = 0; ci < chain_n && ci < 8; ci++) {
+            memset(&info, 0, sizeof(info));
+            rc = TlsGetPeerCertChain(conn, ci, &info);
+            if (rc == 0) {
+                at_dbg("  chain[%lu] CN=%s", (unsigned long)ci,
+                    info.tpi_CommonName ? (char *)info.tpi_CommonName : "?");
+            }
+            TlsPeerCertInfoFree(&info);
+        }
+
+        memset(&sess, 0, sizeof(sess));
+        rc = TlsGetSessionInfo(conn, &sess);
+        at_dbg("TlsGetSessionInfo -> %ld proto=%s suite=%s",
+            (long)rc,
+            sess.tsi_Protocol ? (char *)sess.tsi_Protocol : "?",
+            sess.tsi_CipherSuite ? (char *)sess.tsi_CipherSuite : "?");
+        if (rc == 0) {
+            at_note("TlsGetSessionInfo (live)", TRUE,
+                sess.tsi_Protocol ? sess.tsi_Protocol : (STRPTR)"ok");
+        } else {
+            at_note_code("TlsGetSessionInfo (live)", rc);
+        }
+        TlsSessionInfoFree(&sess);
     }
 
     TlsShutdown(conn);

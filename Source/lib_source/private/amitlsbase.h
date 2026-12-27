@@ -57,6 +57,10 @@ struct AmiTlsBase
     ULONG                   atb_SslVerify;
     STRPTR                  atb_CABundlePath;
 
+    /* Resolved Assets:Certs/... path when no ATBT/ATSA CA path is set. */
+    STRPTR                  atb_DefaultCaPath;
+    BOOL                    atb_DefaultCaTried;
+
     /* Parsed PEM trust anchors shared by all TlsContext (same bundle path). */
     APTR                    atb_SharedTrust;
     STRPTR                  atb_SharedTrustPath;

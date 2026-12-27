@@ -59,14 +59,21 @@ atls_sync_proto_bases(struct AmiTlsBase *base)
 STRPTR
 atls_context_ca_path(struct TlsContext *ctx)
 {
+    struct AmiTlsBase *base;
+
     if (ctx == NULL) {
         return NULL;
     }
     if (ctx->tx_CABundlePath != NULL) {
         return ctx->tx_CABundlePath;
     }
-    if (ctx->tx_Parent != NULL) {
-        return ctx->tx_Parent->atb_CABundlePath;
+    base = ctx->tx_Parent;
+    if (base != NULL && base->atb_CABundlePath != NULL) {
+        return base->atb_CABundlePath;
+    }
+    /* No explicit store: try Assets:Certs/ (cached on the library base). */
+    if (base != NULL) {
+        return atls_default_ca_path(base);
     }
     return NULL;
 }

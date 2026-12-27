@@ -58,7 +58,7 @@ SCNET  = -Inetinclude: -Inetinclude
 
 # Amiga wrapper / port (changes often).  atls_vbcc_div.o required for CPU=68000.
 LIB_OBJS = StartUp.o LibInit.o libbases.o amitls_funcs.o \
-           atls_alloc.o atls_error.o atls_task.o atls_socket.o \
+           atls_alloc.o atls_ca_default.o atls_error.o atls_task.o atls_socket.o \
            atls_x509_insecure.o atls_x509_engine.o atls_trust.o \
            atls_bearssl.o atls_prng.o atls_string.o \
            atls_vbcc_div.o

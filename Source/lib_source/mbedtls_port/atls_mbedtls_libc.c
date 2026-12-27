@@ -40,6 +40,13 @@ typedef unsigned long atls_u32;
 #undef strstr
 
 /*
+ * The Wasm build (wasm_port/) shares this file, but there memset, memcpy,
+ * memmove, memcmp and strlen are imports that warp.library runs natively.
+ * Defining them would hide the imports.
+ */
+#ifndef __wasm__
+
+/*
  * Longword fill: mbedtls_platform_zeroize() comes here through a volatile
  * pointer for every free (16K+ record buffers per connection, each cert
  * of the trust store), and the byte loop made DisposeTlsConnection and
@@ -172,6 +179,8 @@ strlen(const char *s)
     }
     return (size_t)(p - s);
 }
+
+#endif /* !__wasm__ */
 
 int
 strcmp(const char *a, const char *b)

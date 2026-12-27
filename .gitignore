@@ -4,3 +4,4 @@
 *.pem
 output.txt
 obj-ac*/
+obj-wasm/

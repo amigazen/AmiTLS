@@ -62,13 +62,23 @@ LONG TlsGetCertVerifyDetail(struct TlsConnection *conn);
 LONG TlsGetPeerCert(struct TlsConnection *conn, struct TlsPeerCert *cert);
 void TlsPeerCertFree(struct TlsPeerCert *cert);
 
-/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags; no implicit*/
-/* default path.  TlsLoadCABundle() sets the library-base path (same as ATBT).*/
+/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags.  When unset,*/
+/* amitls loads a certificate file under Assets:Certs/.*/
+/* TlsLoadCABundle() sets the library-base path (same as ATBT).*/
 
 LONG TlsLoadCABundle(STRPTR path);
 LONG TlsAddTrustedCert(APTR data, ULONG len, ULONG format);
 void TlsClearTrustedCerts(void);
 LONG TlsHandshake(struct TlsConnection *conn, ULONG timeout_secs);
+
+/* Tier 4 - Certificate inspector / session summary (V2).*/
+
+LONG TlsGetPeerCertInfo(struct TlsConnection *conn, struct TlsPeerCertInfo *info);
+void TlsPeerCertInfoFree(struct TlsPeerCertInfo *info);
+LONG TlsGetSessionInfo(struct TlsConnection *conn, struct TlsSessionInfo *info);
+void TlsSessionInfoFree(struct TlsSessionInfo *info);
+ULONG TlsGetPeerCertChainCount(struct TlsConnection *conn);
+LONG TlsGetPeerCertChain(struct TlsConnection *conn, ULONG index, struct TlsPeerCertInfo *info);
 
 #ifdef __cplusplus
 }

@@ -97,7 +97,6 @@ atls_br_sock_read(void *opaque, unsigned char *buf, size_t len)
     struct TlsConnection *conn;
     LONG fd;
     LONG r;
-    UWORD tries;
 
     conn = (struct TlsConnection *)opaque;
     if (conn == NULL || conn->tc_Sock < 0) {
@@ -105,27 +104,29 @@ atls_br_sock_read(void *opaque, unsigned char *buf, size_t len)
     }
     atls_conn_bind_io(conn);
     fd = conn->tc_Sock;
+    /*
+     * BearSSL low_read: >0 bytes, 0 = temporary (retry), -1 = fatal/EOF.
+     * A TLS record often needs several recv()s; the first can succeed while
+     * the rest of the record has not arrived. Returning -1 on EWOULDBLOCK
+     * marks the engine permanently broken (8808). Match the write path:
+     * wait when blocking; return 0 on wouldblock when non-blocking.
+     */
     if (conn->tc_NonBlocking) {
         r = atls_sock_recv(fd, (UBYTE *)buf, (ULONG)len);
         if (r > 0) {
             return (int)r;
         }
+        if (r < 0 && atls_sock_is_wouldblock(atls_sock_last_errno())) {
+            return 0;
+        }
+        if (r == 0) {
+            return 0;
+        }
         return -1;
     }
-    for (tries = 0; tries < ATLS_TLS_IO_TRIES; tries++) {
-        r = atls_sock_recv(fd, (UBYTE *)buf, (ULONG)len);
-        if (r > 0) {
-            return (int)r;
-        }
-        if (r < 0) {
-            break;
-        }
-        if (atls_sock_last_errno() != 0) {
-            break;
-        }
-        if (atls_sock_wait_read(fd, ATLS_TLS_WAIT_US) < 0) {
-            break;
-        }
+    r = atls_sock_recv_some(fd, (UBYTE *)buf, (ULONG)len, FALSE);
+    if (r > 0) {
+        return (int)r;
     }
     return -1;
 }
@@ -710,4 +711,57 @@ atls_engine_dispose(struct TlsConnection *conn)
     }
     conn->tc_HandshakeDone = FALSE;
     conn->tc_ShutdownDone = FALSE;
+}
+
+/*
+ * ABI v2 inspector: BearSSL keeps leaf subject/issuer/dates only.  Full DER,
+ * SAN, fingerprint, and chain walk need the Mbed TLS (AC) build.
+ */
+ULONG
+atls_engine_peer_cert_count(struct TlsConnection *conn)
+{
+    if (conn != NULL && conn->tc_CertPresent) {
+        return 1;
+    }
+    return 0;
+}
+
+LONG
+atls_engine_peer_cert_info(struct TlsConnection *conn, ULONG index,
+    struct TlsPeerCertInfo *info)
+{
+    if (conn == NULL || info == NULL) {
+        return ERROR_TLS_INVALID_HANDLE;
+    }
+    if (!conn->tc_CertPresent || index != 0) {
+        return ERROR_TLS_PROTOCOL;
+    }
+    atls_peer_cert_info_clear(info);
+    info->tpi_Subject = atls_strdup(conn->tc_CertSubject);
+    info->tpi_Issuer = atls_strdup(conn->tc_CertIssuer);
+    info->tpi_CommonName = atls_strdup(conn->tc_CertCommonName);
+    info->tpi_NotBefore = atls_strdup(conn->tc_CertNotBefore);
+    info->tpi_NotAfter = atls_strdup(conn->tc_CertNotAfter);
+    info->tpi_Serial = atls_strdup(conn->tc_CertSerial);
+    info->tpi_VerifyResult = conn->tc_CertVerifyResult;
+    info->tpi_Index = 0;
+    return 0;
+}
+
+LONG
+atls_engine_session_info(struct TlsConnection *conn, struct TlsSessionInfo *info)
+{
+    if (conn == NULL || info == NULL) {
+        return ERROR_TLS_INVALID_HANDLE;
+    }
+    if (!conn->tc_HandshakeDone) {
+        return ERROR_TLS_PROTOCOL;
+    }
+    atls_session_info_clear(info);
+    info->tsi_Protocol = atls_strdup((STRPTR)"TLSv1.2");
+    if (conn->tc_Hostname != NULL) {
+        info->tsi_Hostname = atls_strdup(conn->tc_Hostname);
+    }
+    /* Cipher suite / ALPN names are not cached on the BearSSL path. */
+    return 0;
 }

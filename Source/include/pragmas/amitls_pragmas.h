@@ -63,12 +63,22 @@
 #pragma libcall TlsBase TlsGetPeerCert 84 9802
 #pragma libcall TlsBase TlsPeerCertFree 8A 801
 
-/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags; no implicit */
-/* default path.  TlsLoadCABundle() sets the library-base path (same as ATBT). */
+/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags.  When unset, */
+/* amitls loads a certificate file under Assets:Certs/. */
+/* TlsLoadCABundle() sets the library-base path (same as ATBT). */
 
 #pragma libcall TlsBase TlsLoadCABundle 90 801
 #pragma libcall TlsBase TlsAddTrustedCert 96 10803
 #pragma libcall TlsBase TlsClearTrustedCerts 9C 00
 #pragma libcall TlsBase TlsHandshake A2 0802
+
+/* Tier 4 - Certificate inspector / session summary (V2). */
+
+#pragma libcall TlsBase TlsGetPeerCertInfo A8 9802
+#pragma libcall TlsBase TlsPeerCertInfoFree AE 801
+#pragma libcall TlsBase TlsGetSessionInfo B4 9802
+#pragma libcall TlsBase TlsSessionInfoFree BA 801
+#pragma libcall TlsBase TlsGetPeerCertChainCount C0 801
+#pragma libcall TlsBase TlsGetPeerCertChain C6 90803
 
 #endif /* PRAGMAS_AMITLS_PRAGMAS_H */

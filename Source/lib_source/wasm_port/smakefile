@@ -1,0 +1,104 @@
+#
+# :ts=8
+#
+# SAS/C smakefile for the WARP amitls.library (68020, Mbed TLS as Wasm).
+#
+#   smake            build amitls.library in this directory
+#   smake install    copy it to LIBS:
+#   smake clean
+#
+# amitls.wasm comes from the host build, "make -f Makefile.host", and must be
+# in this directory.
+#
+# Only this library's 68k half is compiled here, so SAS/C will do: the 64-bit
+# arithmetic is all in the kernel.  The library's own sources are shared with
+# the VBCC and AC builds in the parent directory.  Their objects are written
+# here, with this directory's SCOPTIONS, so the builds never mix.
+#
+# Needs the NDK 3.2 headers in INCLUDE:, the Roadshow headers in NETINCLUDE:,
+# vasmm68k_mot, and WARP checked out beside AmiTLS (INCLUDEDIR in SCOPTIONS).
+# The library needs warp.library version 50 in LIBS:.
+#
+###############################################################################
+
+NAME = amitls.library
+
+ASM = vasmm68k_mot
+
+LFLAGS = smalldata noicons batch stripdebug
+
+# StartUp.o must be first: LibStart is the entry point.  CODE=FAR in SCOPTIONS
+# keeps calls independent of the large Wasm image in amitls_wasm.o.
+OBJS = \
+	StartUp.o \
+	LibInit.o \
+	libbases.o \
+	amitls_funcs.o \
+	atls_alloc.o \
+	atls_ca_default.o \
+	atls_error.o \
+	atls_task.o \
+	atls_socket.o \
+	atls_wasm.o \
+	atls_wasm_trust.o \
+	atls_wasm_entropy.o \
+	amitls_wasm.o
+
+INTERN = /private/atls_internal.h /private/amitlsbase.h
+
+###############################################################################
+
+all: $(NAME)
+
+$(NAME): $(OBJS)
+	sc $(LFLAGS) NOSTARTUP LINK TO $@ $(OBJS) LIB lib:sc.lib lib:amiga.lib
+
+StartUp.o: /StartUp.c /compiler.h /amitls_funcs.h /private/atls_build.h $(INTERN)
+	sc OBJNAME $@ /StartUp.c
+
+LibInit.o: /LibInit.c /compiler.h /private/atls_build.h $(INTERN)
+	sc OBJNAME $@ /LibInit.c
+
+libbases.o: /libbases.c /atls_socket.h $(INTERN)
+	sc OBJNAME $@ /libbases.c
+
+amitls_funcs.o: /amitls_funcs.c /amitls_funcs.h /compiler.h /atls_trust.h /atls_socket.h $(INTERN)
+	sc OBJNAME $@ /amitls_funcs.c
+
+atls_alloc.o: /atls_alloc.c $(INTERN)
+	sc OBJNAME $@ /atls_alloc.c
+
+atls_ca_default.o: /atls_ca_default.c $(INTERN)
+	sc OBJNAME $@ /atls_ca_default.c
+
+atls_error.o: /atls_error.c $(INTERN)
+	sc OBJNAME $@ /atls_error.c
+
+atls_task.o: /atls_task.c /atls_socket.h $(INTERN)
+	sc OBJNAME $@ /atls_task.c
+
+atls_socket.o: /atls_socket.c /atls_socket.h $(INTERN)
+	sc OBJNAME $@ /atls_socket.c
+
+atls_wasm.o: atls_wasm.c atls_wasm.h atls_kabi.h /atls_trust.h /compiler.h $(INTERN)
+	sc OBJNAME $@ atls_wasm.c
+
+atls_wasm_trust.o: atls_wasm_trust.c atls_wasm.h atls_kabi.h /atls_trust.h $(INTERN)
+	sc OBJNAME $@ atls_wasm_trust.c
+
+atls_wasm_entropy.o: atls_wasm_entropy.c atls_wasm.h atls_kabi.h $(INTERN)
+	sc OBJNAME $@ atls_wasm_entropy.c
+
+amitls_wasm.o: amitls_wasm.s amitls.wasm
+	$(ASM) -Fhunk -quiet -o amitls_wasm.o amitls_wasm.s
+
+###############################################################################
+
+install: $(NAME)
+	copy $(NAME) LIBS: clone
+	avail flush >nil:
+
+clean:
+	delete $(NAME) $(OBJS) quiet
+
+.PHONY: all install clean

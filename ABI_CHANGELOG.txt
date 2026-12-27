@@ -1,0 +1,61 @@
+amitls.library ABI changelog
+============================
+
+Version 2 (ABI v2.0, SFD 2.0, 5.12.2026)
+----------------------------------------
+Library version bumped to 2 (OpenLibrary AMITLSVERSION 2).  Mbed TLS is the
+primary engine (AC build); BearSSL remains the VBCC alternate with reduced
+inspector detail.
+
+New LVOs (appended after TlsHandshake; V1 offsets unchanged):
+  LONG  TlsGetPeerCertInfo(conn, struct TlsPeerCertInfo *info);     /* -168 */
+  VOID  TlsPeerCertInfoFree(struct TlsPeerCertInfo *info);          /* -174 */
+  LONG  TlsGetSessionInfo(conn, struct TlsSessionInfo *info);       /* -180 */
+  VOID  TlsSessionInfoFree(struct TlsSessionInfo *info);            /* -186 */
+  ULONG TlsGetPeerCertChainCount(conn);                             /* -192 */
+  LONG  TlsGetPeerCertChain(conn, ULONG index, info);               /* -198 */
+
+New public structs: TlsPeerCertInfo, TlsSessionInfo.
+New define: ATLS_DEFAULT_CA_DIR ("Assets:Certs").
+
+Trust store default:
+  When ATBT/ATSA_CA_BUNDLE_PATH is unset, amitls searches Assets:Certs/ for
+  preferred names (cacert.pem, ca-bundle.*) then any .pem/.crt/.cer/.der file.
+
+Existing V1 clients that OpenLibrary(..., 1) still work against version 2
+as long as they only call V1 LVOs.  Rebuild clients that use the new APIs.
+
+Revision 3 (ABI v1.2, SFD 1.1, 14.7.2026)
+-----------------------------------------
+Library must be rebuilt and clients relinked against updated SDK headers/SFD.
+
+TagItem LVO / varargs naming (LibDescConverter ==varargs, offsets unchanged):
+  TlsBaseTagList      -> TlsBaseTagsA  (+ varargs TlsBaseTags)
+  NewTlsContext       -> NewTlsContextA (+ varargs NewTlsContext)
+  SetTlsContextAttrsA -> unchanged     (+ varargs SetTlsContextAttrs)
+  TlsAttachSocket     -> TlsAttachSocketA (+ varargs TlsAttachSocket)
+
+Call TagItem arrays with the *A entry; use bare names for tagcall/varargs.
+Example: NewTlsContextA(NULL) or NewTlsContext(TAG_DONE);
+         TlsAttachSocketA(conn, sock, host, tags) or
+         TlsAttachSocket(conn, sock, host, ATTA_SSL_VERIFY, v, TAG_DONE);
+
+Revision 2 (ABI v1.1, build id 20260628)
+----------------------------------------
+Library must be rebuilt and relinked against updated SDK headers/SFD.
+
+New LVO (appended after TlsClearTrustedCerts, offset 0xa2):
+  LONG TlsHandshake(struct TlsConnection *conn, ULONG timeout_secs);
+
+New tag:
+  ATTA_EXTERNAL_WAIT (TAG_USER + 0x202)
+    When TRUE on TlsAttachSocketA, TlsRead and TlsHandshake return
+    ERROR_TLS_WANT_READ / ERROR_TLS_WANT_WRITE instead of blocking in
+    WaitSelect.  Caller polls the raw TCP socket and retries.
+
+Trust store:
+  PEM CA bundle at ATBT/ATSA path is parsed once per process and shared
+  by all TlsContext handles until TlsClearTrustedCerts().
+
+Existing binaries linked against revision 1 will mis-call if loaded against
+revision 2 (TlsHandshake shifts the FuncTab).  Rebuild all amitls clients.

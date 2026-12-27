@@ -4,8 +4,8 @@
  *
  * amitls.h - Public constants, tags, hooks, and opaque types for amitls.library
  *
- * Amiga-native TLS client API wrapping BearSSL.  Callers never include BearSSL
- * headers or touch engine context structures.
+ * Amiga-native TLS client API (Mbed TLS AC build / BearSSL VBCC build).
+ * Callers never include engine headers or touch engine context structures.
  */
 
 #ifndef LIBRARIES_AMITLS_H
@@ -29,7 +29,10 @@
 /****************************************************************************/
 
 #define AMITLSNAME      "amitls.library"
-#define AMITLSVERSION   1
+#define AMITLSVERSION   2
+
+/* Default CA directory when ATBT/ATSA_CA_BUNDLE_PATH is unset (any .pem/.crt/.cer). */
+#define ATLS_DEFAULT_CA_DIR  "Assets:Certs"
 
 /****************************************************************************/
 /* Opaque handles - internal layout is private to the library               */
@@ -42,7 +45,7 @@ struct TlsConnection;
 /* Error model                                                              */
 /*   TlsError() - library bootstrap, task attach, context, trust stubs.     */
 /*   TlsGetLastError(conn) - authoritative for TlsRead/TlsWrite/shutdown.   */
-/*   TlsGetCertVerifyDetail(conn) - BearSSL brerr after ERROR_TLS_VERIFY.   */
+/*   TlsGetCertVerifyDetail(conn) - engine detail after ERROR_TLS_VERIFY.  */
 /****************************************************************************/
 
 /****************************************************************************/
@@ -79,7 +82,7 @@ struct TlsConnection;
 
 #define ATBT_ERRNOPTR               (TAG_USER + 0x01)
 #define ATBT_SSL_VERIFY             (TAG_USER + 0x02)
-/* PEM CA bundle for VERIFY_PEER; no implicit default - caller must set path. */
+/* PEM CA bundle for VERIFY_PEER.  When unset, amitls searches ATLS_DEFAULT_CA_DIR. */
 #define ATBT_CA_BUNDLE_PATH         (TAG_USER + 0x03)
 #define ATBT_BREAKMASK              (TAG_USER + 0x04)
 #define ATBT_LOG_HOOK               (TAG_USER + 0x05)
@@ -157,6 +160,39 @@ struct TlsPeerCert
     STRPTR  tpc_NotAfter;
     STRPTR  tpc_Serial;
     LONG    tpc_VerifyResult;
+};
+
+/****************************************************************************/
+/* ABI v2 - certificate inspector / session summary (Mbed TLS AC build)     */
+/*   TlsGetPeerCertInfo / TlsGetPeerCertChain / TlsGetSessionInfo.          */
+/*   Free string and DER fields with TlsPeerCertInfoFree / SessionInfoFree. */
+/****************************************************************************/
+
+struct TlsPeerCertInfo
+{
+    STRPTR  tpi_Subject;
+    STRPTR  tpi_Issuer;
+    STRPTR  tpi_CommonName;
+    STRPTR  tpi_NotBefore;
+    STRPTR  tpi_NotAfter;
+    STRPTR  tpi_Serial;
+    STRPTR  tpi_SubjectAltNames;    /* comma-separated DNS names, or NULL */
+    STRPTR  tpi_SignatureAlg;       /* e.g. "SHA256+RSA", or NULL */
+    STRPTR  tpi_PublicKeyAlg;       /* e.g. "RSA" / "ECC", or NULL */
+    STRPTR  tpi_FingerprintSHA256;  /* lowercase hex with colons, or NULL */
+    APTR    tpi_Der;                /* AllocVec copy of certificate DER */
+    ULONG   tpi_DerLen;
+    ULONG   tpi_PublicKeyBits;
+    LONG    tpi_VerifyResult;       /* leaf verify flags; 0 for intermediates */
+    ULONG   tpi_Index;              /* chain index filled for this entry */
+};
+
+struct TlsSessionInfo
+{
+    STRPTR  tsi_Protocol;           /* e.g. "TLSv1.2", "TLSv1.3" */
+    STRPTR  tsi_CipherSuite;        /* negotiated suite name */
+    STRPTR  tsi_Alpn;               /* negotiated ALPN, or NULL */
+    STRPTR  tsi_Hostname;           /* SNI hostname from attach */
 };
 
 /****************************************************************************/

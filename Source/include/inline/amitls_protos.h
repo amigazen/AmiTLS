@@ -105,8 +105,9 @@ void __TlsPeerCertFree(__reg("a6") void *, __reg("a0") struct TlsPeerCert *cert)
 #define TlsPeerCertFree(cert) __TlsPeerCertFree(TlsBase, (cert))
 
 
-/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags; no implicit */
-/* default path.  TlsLoadCABundle() sets the library-base path (same as ATBT). */
+/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags.  When unset, */
+/* amitls loads a certificate file under Assets:Certs/. */
+/* TlsLoadCABundle() sets the library-base path (same as ATBT). */
 
 LONG __TlsLoadCABundle(__reg("a6") void *, __reg("a0") STRPTR path)="\tjsr\t-144(a6)";
 #define TlsLoadCABundle(path) __TlsLoadCABundle(TlsBase, (path))
@@ -119,6 +120,26 @@ void __TlsClearTrustedCerts(__reg("a6") void *)="\tjsr\t-156(a6)";
 
 LONG __TlsHandshake(__reg("a6") void *, __reg("a0") struct TlsConnection *conn, __reg("d0") ULONG timeout_secs)="\tjsr\t-162(a6)";
 #define TlsHandshake(conn, timeout_secs) __TlsHandshake(TlsBase, (conn), (timeout_secs))
+
+/* Tier 4 - Certificate inspector / session summary (V2). */
+
+LONG __TlsGetPeerCertInfo(__reg("a6") void *, __reg("a0") struct TlsConnection *conn, __reg("a1") struct TlsPeerCertInfo *info)="\tjsr\t-168(a6)";
+#define TlsGetPeerCertInfo(conn, info) __TlsGetPeerCertInfo(TlsBase, (conn), (info))
+
+void __TlsPeerCertInfoFree(__reg("a6") void *, __reg("a0") struct TlsPeerCertInfo *info)="\tjsr\t-174(a6)";
+#define TlsPeerCertInfoFree(info) __TlsPeerCertInfoFree(TlsBase, (info))
+
+LONG __TlsGetSessionInfo(__reg("a6") void *, __reg("a0") struct TlsConnection *conn, __reg("a1") struct TlsSessionInfo *info)="\tjsr\t-180(a6)";
+#define TlsGetSessionInfo(conn, info) __TlsGetSessionInfo(TlsBase, (conn), (info))
+
+void __TlsSessionInfoFree(__reg("a6") void *, __reg("a0") struct TlsSessionInfo *info)="\tjsr\t-186(a6)";
+#define TlsSessionInfoFree(info) __TlsSessionInfoFree(TlsBase, (info))
+
+ULONG __TlsGetPeerCertChainCount(__reg("a6") void *, __reg("a0") struct TlsConnection *conn)="\tjsr\t-192(a6)";
+#define TlsGetPeerCertChainCount(conn) __TlsGetPeerCertChainCount(TlsBase, (conn))
+
+LONG __TlsGetPeerCertChain(__reg("a6") void *, __reg("a0") struct TlsConnection *conn, __reg("d0") ULONG index, __reg("a1") struct TlsPeerCertInfo *info)="\tjsr\t-198(a6)";
+#define TlsGetPeerCertChain(conn, index, info) __TlsGetPeerCertChain(TlsBase, (conn), (index), (info))
 
 
 #endif /* INLINE_AMITLS_PROTOS_H */

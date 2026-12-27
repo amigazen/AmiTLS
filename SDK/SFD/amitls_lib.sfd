@@ -1,4 +1,4 @@
-==id $VER: amitls_lib.sfd 1.1 (14.7.2026)
+==id $VER: amitls_lib.sfd 2.0 (5.12.2026)
 *"amitls.library"
 ==base _TlsBase
 ==basetype struct Library *
@@ -7,7 +7,7 @@
 ==include <libraries/amitls.h>
 ==bias 30
 ==public
-==version 1
+==version 2
 *
 * Tier 0 - Per-process TLS defaults (after OpenLibrary only).
 *
@@ -53,11 +53,22 @@ LONG TlsGetCertVerifyDetail(struct TlsConnection *conn) (a0)
 LONG TlsGetPeerCert(struct TlsConnection *conn, struct TlsPeerCert *cert) (a0,a1)
 VOID TlsPeerCertFree(struct TlsPeerCert *cert) (a0)
 *
-* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags; no implicit
-* default path.  TlsLoadCABundle() sets the library-base path (same as ATBT).
+* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags.  When unset,
+* amitls loads the first suitable certificate file under Assets:Certs/.
+* TlsLoadCABundle() sets the library-base path (same as ATBT).
 *
 LONG TlsLoadCABundle(STRPTR path) (a0)
 LONG TlsAddTrustedCert(APTR data, ULONG len, ULONG format) (a0,d0,d1)
 VOID TlsClearTrustedCerts() ()
 LONG TlsHandshake(struct TlsConnection *conn, ULONG timeout_secs) (a0,d0)
+*
+* Tier 4 - Certificate inspector / session summary (ABI v2).
+* Appended after TlsHandshake so V1 LVO offsets stay stable.
+*
+LONG TlsGetPeerCertInfo(struct TlsConnection *conn, struct TlsPeerCertInfo *info) (a0,a1)
+VOID TlsPeerCertInfoFree(struct TlsPeerCertInfo *info) (a0)
+LONG TlsGetSessionInfo(struct TlsConnection *conn, struct TlsSessionInfo *info) (a0,a1)
+VOID TlsSessionInfoFree(struct TlsSessionInfo *info) (a0)
+ULONG TlsGetPeerCertChainCount(struct TlsConnection *conn) (a0)
+LONG TlsGetPeerCertChain(struct TlsConnection *conn, ULONG index, struct TlsPeerCertInfo *info) (a0,d0,a1)
 ==end

@@ -14,7 +14,8 @@
  *     ERROR_TLS_VERIFY the Mbed TLS X.509 verify flags
  *     (MBEDTLS_X509_BADCERT_*), otherwise the last Mbed TLS error code.
  * Beyond BearSSL: TLS 1.3, ALPN (ATSA_ALPN, comma separated, e.g.
- * "h2,http/1.1") and TlsGetPeerCert() subject/issuer/dates/serial.
+ * "h2,http/1.1"), TlsGetPeerCert(), and ABI v2 inspector APIs
+ * (TlsGetPeerCertInfo / chain / TlsGetSessionInfo).
  *
  * Threading: Mbed TLS (PSA key store, RNG) is not reentrant, so every call
  * into it holds one library-wide semaphore.  Waiting for the socket happens
@@ -38,6 +39,8 @@
 #include <sys/errno.h>
 #include <proto/bsdsocket.h>
 
+#include <string.h>
+
 #include <libraries/amitls.h>
 
 #include "private/atls_internal.h"
@@ -49,7 +52,10 @@
 #include <mbedtls/platform.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
+#include <mbedtls/md.h>
+#include <mbedtls/pk.h>
 #include <mbedtls/error.h>
+#include "x509_oid.h"
 
 /* MBEDTLS_NET_C is not built; its codes are the conventional BIO errors. */
 #define ATLS_MB_ERR_SEND_FAILED  (-0x004E)
@@ -848,4 +854,284 @@ atls_engine_dispose(struct TlsConnection *conn)
     }
     conn->tc_HandshakeDone = FALSE;
     conn->tc_ShutdownDone = FALSE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Certificate inspector / session summary (ABI v2)                    */
+/* ------------------------------------------------------------------ */
+
+static const mbedtls_x509_crt *
+atls_mb_peer_at(const mbedtls_ssl_context *ssl, ULONG index)
+{
+    const mbedtls_x509_crt *crt;
+    ULONG i;
+
+    crt = mbedtls_ssl_get_peer_cert(ssl);
+    i = 0;
+    while (crt != NULL && i < index) {
+        crt = crt->next;
+        i++;
+    }
+    return crt;
+}
+
+static STRPTR
+atls_mb_san_str(const mbedtls_x509_crt *crt)
+{
+    const mbedtls_x509_sequence *cur;
+    mbedtls_x509_subject_alternative_name san;
+    ULONG need;
+    ULONG used;
+    STRPTR out;
+    int ret;
+    ULONG i;
+    ULONG n;
+
+    need = 1;
+    cur = &crt->subject_alt_names;
+    while (cur != NULL) {
+        if (cur->buf.p != NULL && cur->buf.len > 0) {
+            memset(&san, 0, sizeof(san));
+            ret = mbedtls_x509_parse_subject_alt_name(&cur->buf, &san);
+            if (ret == 0 && san.type == MBEDTLS_X509_SAN_DNS_NAME) {
+                need += (ULONG)san.san.unstructured_name.len + 2;
+            }
+            if (ret == 0) {
+                mbedtls_x509_free_subject_alt_name(&san);
+            }
+        }
+        cur = cur->next;
+    }
+    if (need <= 1) {
+        return NULL;
+    }
+    out = (STRPTR)AllocVec(need, MEMF_CLEAR);
+    if (out == NULL) {
+        return NULL;
+    }
+    used = 0;
+    cur = &crt->subject_alt_names;
+    while (cur != NULL) {
+        if (cur->buf.p != NULL && cur->buf.len > 0) {
+            memset(&san, 0, sizeof(san));
+            ret = mbedtls_x509_parse_subject_alt_name(&cur->buf, &san);
+            if (ret == 0 && san.type == MBEDTLS_X509_SAN_DNS_NAME) {
+                n = (ULONG)san.san.unstructured_name.len;
+                if (used > 0 && used + 2 < need) {
+                    out[used++] = ',';
+                    out[used++] = ' ';
+                }
+                for (i = 0; i < n && used + 1 < need; i++) {
+                    out[used++] = (char)san.san.unstructured_name.p[i];
+                }
+            }
+            if (ret == 0) {
+                mbedtls_x509_free_subject_alt_name(&san);
+            }
+        }
+        cur = cur->next;
+    }
+    out[used] = '\0';
+    if (used == 0) {
+        FreeVec(out);
+        return NULL;
+    }
+    return out;
+}
+
+static STRPTR
+atls_mb_fp_sha256(const mbedtls_x509_crt *crt)
+{
+    unsigned char hash[32];
+    char hex[96];
+    const mbedtls_md_info_t *md;
+    ULONG i;
+    ULONG o;
+    static const char dig[] = "0123456789abcdef";
+
+    md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (md == NULL || crt->raw.p == NULL || crt->raw.len == 0) {
+        return NULL;
+    }
+    if (mbedtls_md(md, crt->raw.p, crt->raw.len, hash) != 0) {
+        return NULL;
+    }
+    o = 0;
+    for (i = 0; i < 32; i++) {
+        if (i > 0) {
+            hex[o++] = ':';
+        }
+        hex[o++] = dig[(hash[i] >> 4) & 0x0f];
+        hex[o++] = dig[hash[i] & 0x0f];
+    }
+    hex[o] = '\0';
+    return atls_strdup((STRPTR)hex);
+}
+
+static STRPTR
+atls_mb_key_alg(const mbedtls_x509_crt *crt)
+{
+    psa_key_type_t kt;
+
+    kt = mbedtls_pk_get_key_type(&crt->pk);
+    if (PSA_KEY_TYPE_IS_RSA(kt)) {
+        return atls_strdup((STRPTR)"RSA");
+    }
+    if (PSA_KEY_TYPE_IS_ECC(kt)) {
+        return atls_strdup((STRPTR)"ECC");
+    }
+    return atls_strdup((STRPTR)"UNKNOWN");
+}
+
+static LONG
+atls_mb_fill_peer_info(struct TlsConnection *conn, struct AtlsEngineState *st,
+    ULONG index, struct TlsPeerCertInfo *info)
+{
+    const mbedtls_x509_crt *crt;
+    char buf[256];
+    const char *sigdesc;
+    APTR der;
+
+    atls_peer_cert_info_clear(info);
+    crt = atls_mb_peer_at(&st->mb_ssl, index);
+    if (crt == NULL) {
+        return ERROR_TLS_PROTOCOL;
+    }
+
+    info->tpi_Index = index;
+    if (index == 0) {
+        info->tpi_VerifyResult =
+            (LONG)mbedtls_ssl_get_verify_result(&st->mb_ssl);
+    } else {
+        info->tpi_VerifyResult = 0;
+    }
+
+    if (mbedtls_x509_dn_gets(buf, sizeof(buf), &crt->subject) >= 0) {
+        info->tpi_Subject = atls_strdup((STRPTR)buf);
+        info->tpi_CommonName = atls_mb_cn(buf);
+    }
+    if (mbedtls_x509_dn_gets(buf, sizeof(buf), &crt->issuer) >= 0) {
+        info->tpi_Issuer = atls_strdup((STRPTR)buf);
+    }
+    if (mbedtls_x509_serial_gets(buf, sizeof(buf), &crt->serial) >= 0) {
+        info->tpi_Serial = atls_strdup((STRPTR)buf);
+    }
+    info->tpi_NotBefore = atls_mb_time_str(&crt->valid_from);
+    info->tpi_NotAfter = atls_mb_time_str(&crt->valid_to);
+    info->tpi_SubjectAltNames = atls_mb_san_str(crt);
+
+#if !defined(MBEDTLS_X509_REMOVE_INFO)
+    sigdesc = NULL;
+    if (mbedtls_x509_oid_get_sig_alg_desc(&crt->sig_oid, &sigdesc) == 0 &&
+        sigdesc != NULL) {
+        info->tpi_SignatureAlg = atls_strdup((STRPTR)sigdesc);
+    }
+#else
+    (void)sigdesc;
+#endif
+    info->tpi_PublicKeyAlg = atls_mb_key_alg(crt);
+    info->tpi_PublicKeyBits = (ULONG)mbedtls_pk_get_bitlen(&crt->pk);
+    info->tpi_FingerprintSHA256 = atls_mb_fp_sha256(crt);
+
+    if (crt->raw.p != NULL && crt->raw.len > 0) {
+        der = AllocVec(crt->raw.len, MEMF_PUBLIC);
+        if (der != NULL) {
+            CopyMem(crt->raw.p, der, crt->raw.len);
+            info->tpi_Der = der;
+            info->tpi_DerLen = (ULONG)crt->raw.len;
+        }
+    }
+
+    (void)conn;
+    return 0;
+}
+
+ULONG
+atls_engine_peer_cert_count(struct TlsConnection *conn)
+{
+    struct AtlsEngineState *st;
+    const mbedtls_x509_crt *crt;
+    ULONG n;
+
+    if (conn == NULL || conn->tc_Engine == NULL || !conn->tc_HandshakeDone) {
+        return 0;
+    }
+    st = conn->tc_Engine;
+    if (!st->mb_ssl_init) {
+        return 0;
+    }
+    atls_mb_lock();
+    n = 0;
+    crt = mbedtls_ssl_get_peer_cert(&st->mb_ssl);
+    while (crt != NULL) {
+        n++;
+        crt = crt->next;
+    }
+    atls_mb_unlock();
+    return n;
+}
+
+LONG
+atls_engine_peer_cert_info(struct TlsConnection *conn, ULONG index,
+    struct TlsPeerCertInfo *info)
+{
+    struct AtlsEngineState *st;
+    LONG rc;
+
+    if (conn == NULL || info == NULL) {
+        return ERROR_TLS_INVALID_HANDLE;
+    }
+    if (!conn->tc_HandshakeDone || conn->tc_Engine == NULL) {
+        return ERROR_TLS_PROTOCOL;
+    }
+    st = conn->tc_Engine;
+    if (!st->mb_ssl_init) {
+        return ERROR_TLS_PROTOCOL;
+    }
+    atls_mb_lock();
+    rc = atls_mb_fill_peer_info(conn, st, index, info);
+    atls_mb_unlock();
+    return rc;
+}
+
+LONG
+atls_engine_session_info(struct TlsConnection *conn, struct TlsSessionInfo *info)
+{
+    struct AtlsEngineState *st;
+    const char *proto;
+    const char *suite;
+    const char *alpn;
+
+    if (conn == NULL || info == NULL) {
+        return ERROR_TLS_INVALID_HANDLE;
+    }
+    if (!conn->tc_HandshakeDone || conn->tc_Engine == NULL) {
+        return ERROR_TLS_PROTOCOL;
+    }
+    st = conn->tc_Engine;
+    if (!st->mb_ssl_init) {
+        return ERROR_TLS_PROTOCOL;
+    }
+
+    atls_session_info_clear(info);
+    atls_mb_lock();
+    proto = mbedtls_ssl_get_version(&st->mb_ssl);
+    suite = mbedtls_ssl_get_ciphersuite(&st->mb_ssl);
+    alpn = mbedtls_ssl_get_alpn_protocol(&st->mb_ssl);
+    if (proto != NULL) {
+        info->tsi_Protocol = atls_strdup((STRPTR)proto);
+    }
+    if (suite != NULL) {
+        info->tsi_CipherSuite = atls_strdup((STRPTR)suite);
+    }
+    if (alpn != NULL) {
+        info->tsi_Alpn = atls_strdup((STRPTR)alpn);
+    }
+    if (st->mb_host != NULL) {
+        info->tsi_Hostname = atls_strdup(st->mb_host);
+    } else if (conn->tc_Hostname != NULL) {
+        info->tsi_Hostname = atls_strdup(conn->tc_Hostname);
+    }
+    atls_mb_unlock();
+    return 0;
 }

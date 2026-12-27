@@ -5,9 +5,10 @@
 # interface and LVOs, with Mbed TLS 4 (TLS 1.2 and 1.3) as the TLS engine.
 #
 #   AmigaOS:   make -f makefile.ac [CPU=68000]    (GNU make 3.81 or later)
-#              Needs AC, A68k and ALink.  ACDIR: is AC's source tree
-#              (github/TCC/src/ac: the compiler is ACDIR:src/ac and its
-#              runtime sources are in ACDIR:src/crt).  NDK headers come from
+#              Needs AC, A68k and ALink.  AC: is the installed distribution
+#              (AC:C tools, AC:lib/ac.lib).  The compiler helpers (.lmuls,
+#              __ac_memcpy, .cswitch, ...) used to be sources in the AC
+#              tree and are now units of ac.lib.  NDK headers come from
 #              INCLUDE: and the Roadshow SDK headers from NETINCLUDE:.
 #              AvailMem panic bisect: CODE=near DATA=near ASM_BIGNUM=0|1
 #              (defaults are CODE=far DATA=far; see CODE/DATA below).
@@ -16,6 +17,7 @@
 #              Cross build with the host AC, A68k and alink from
 #              github/TCC/src/ac (make mac host-tools there first) and the
 #              NDK in ../../../../NDK/NDK3.2R4; override ACDIR= and NDK=.
+#              The helpers are assembled from src/crt.
 #
 # Targets:  all (default), clean, vendor (host only: re-copy Mbed TLS from
 #           MBEDTLS=<checkout> with mbedtls_port/vendor_mbedtls.py).
@@ -32,12 +34,15 @@ TARGET := $(OBJDIR)/amitls.library
 
 ifeq ($(HOST),)
 # ---- AmigaOS (AmigaDOS commands) -------------------------------------
-ACDIR  ?= ACDIR:
-AC     ?= $(ACDIR)src/ac
+# AC: is the distribution copied to the Amiga.  Override ACLIB= if the
+# library lives somewhere else.
+ACDIR  ?= AC:
+AC     ?= AC
 AS      = A68k
 LD      = ALink
 NETINC ?= NETINCLUDE:
 AMIGALIB ?= LIB:amiga.lib
+ACLIB  ?= $(ACDIR)lib/ac.lib
 SYSINC :=
 RM      = delete quiet
 MKDIR   = makedir
@@ -57,7 +62,11 @@ RM      = rm -f
 MKDIR   = mkdir -p
 endif
 
+# Host cross build assembles the helpers from the AC source tree.
+# The Amiga distribution no longer ships those sources; it links ac.lib.
+ifneq ($(HOST),)
 CRTDIR := $(ACDIR)src/crt
+endif
 MBDIR  := third_party/mbedtls
 
 include mbedtls_port/mbedtls_sources.mk
@@ -122,6 +131,7 @@ MBINC = -Imbedtls_port/inc -Imbedtls_port $(SYSINC) \
 # StartUp.o must be first: LibStart (moveq #-1,d0; rts) is the entry point.
 WRAP_OBJS = $(OBJDIR)/StartUp.o $(OBJDIR)/LibInit.o $(OBJDIR)/libbases.o \
             $(OBJDIR)/amitls_funcs.o $(OBJDIR)/atls_alloc.o \
+            $(OBJDIR)/atls_ca_default.o \
             $(OBJDIR)/atls_error.o $(OBJDIR)/atls_task.o \
             $(OBJDIR)/atls_socket.o
 
@@ -130,10 +140,20 @@ PORT_OBJS = $(OBJDIR)/atls_mbedtls.o $(OBJDIR)/atls_mbedtls_trust.o \
             $(OBJDIR)/atls_stack.o $(BN_OBJ)
 
 # AC runtime helpers (32/64-bit arithmetic, memcpy & co, switch dispatch),
-# assembled from AC's sources and searched as libraries; then amiga.lib
-# (NewList).
+# then amiga.lib (NewList).  On the Amiga the helpers come from ac.lib;
+# ALink pulls only the units that resolve a symbol.  ac.lib also has
+# malloc, the standard string names and the C start-up, but those units
+# stay out: the FROM objects already define malloc/free/calloc and the
+# string functions, and the entry is StartUp.o, not AC:lib/c.o.  On the
+# host the same helpers are separate objects.
+ifeq ($(HOST),)
+RT_OBJS =
+RT_LIBS = $(ACLIB)
+else
 RT_OBJS = $(OBJDIR)/ac_lmath.o $(OBJDIR)/ac_llmath.o \
           $(OBJDIR)/ac_string.o $(OBJDIR)/ac_cswitch.o
+RT_LIBS = $(RT_OBJS)
+endif
 
 WITHFILE = $(OBJDIR)/amitls.with
 
@@ -150,6 +170,14 @@ $(WRAP_OBJS): | $(OBJDIR)
 $(PORT_OBJS): | $(OBJDIR)
 $(RT_OBJS): | $(OBJDIR)
 $(MBEDTLS_OBJS): | $(OBJDIR)
+
+# The host link waits for the helper objects.  ac.lib is not a
+# prerequisite: GNU make reads the colon in AC:lib/ac.lib as a pattern.
+ifeq ($(HOST),)
+RT_DEP =
+else
+RT_DEP = $(RT_OBJS)
+endif
 
 # Objects rebuild when this makefile (flags) or, on the host, AC changes;
 # after updating AC on the Amiga run "make -f makefile.ac clean" first.
@@ -170,8 +198,10 @@ $(OBJDIR)/atls_stack.o: mbedtls_port/atls_stack.s
 $(OBJDIR)/atls_bignum.o: $(BNSRC) mbedtls_port/atls_bignum.i makefile.ac
 	$(AS) -q0 -o$@ $(BNSRC)
 
+ifneq ($(HOST),)
 $(RT_OBJS): $(OBJDIR)/%.o: $(CRTDIR)/%.s makefile.ac
 	$(AS) -q0 -o$@ $<
+endif
 
 $(MBEDTLS_OBJS): $(OBJDIR)/%.o: %.c mbedtls_port/config-amitls.h \
 		mbedtls_port/crypto-config-amitls.h makefile.ac $(ACDEP)
@@ -186,11 +216,11 @@ endef
 # ALink reads its arguments from a WITH file, one per line (the object list
 # is far too long for an AmigaDOS command line).  Plain echo works in both
 # AmigaDOS and sh.
-$(TARGET): $(WRAP_OBJS) $(PORT_OBJS) $(MBEDTLS_OBJS) $(RT_OBJS)
+$(TARGET): $(WRAP_OBJS) $(PORT_OBJS) $(MBEDTLS_OBJS) $(RT_DEP)
 	echo FROM >$(WITHFILE)
 	$(foreach o,$(WRAP_OBJS) $(PORT_OBJS) $(MBEDTLS_OBJS),echo $(o) >>$(WITHFILE)$(nl))
 	echo LIBRARY >>$(WITHFILE)
-	$(foreach o,$(RT_OBJS) $(AMIGALIB),echo $(o) >>$(WITHFILE)$(nl))
+	$(foreach o,$(RT_LIBS) $(AMIGALIB),echo $(o) >>$(WITHFILE)$(nl))
 	echo "TO $@" >>$(WITHFILE)
 	echo NODEBUG >>$(WITHFILE)
 ifeq ($(CODE),near)

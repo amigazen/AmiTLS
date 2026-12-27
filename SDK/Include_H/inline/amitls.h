@@ -236,8 +236,9 @@
 })
 
 
-/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags; no implicit */
-/* default path.  TlsLoadCABundle() sets the library-base path (same as ATBT). */
+/* Tier 3 - Trust store.  Prefer ATBT/ATSA_CA_BUNDLE_PATH tags.  When unset, */
+/* amitls loads a certificate file under Assets:Certs/. */
+/* TlsLoadCABundle() sets the library-base path (same as ATBT). */
 
 #define TlsLoadCABundle(path)    \
 ({  \
@@ -272,6 +273,62 @@
 	register ULONG p1 __asm("d0") = (timeout_secs);   \
 	register APTR r __asm("d0");   \
 	__asm volatile ("jsr a6@(-162:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+/* Tier 4 - Certificate inspector / session summary (V2). */
+
+#define TlsGetPeerCertInfo(conn, info)    \
+({  \
+	register void *b __asm("a6") = TlsBase;  \
+	register struct TlsConnection *p0 __asm("a0") = (conn);   \
+	register struct TlsPeerCertInfo *p1 __asm("a1") = (info);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-168:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+#define TlsPeerCertInfoFree(info)    \
+({  \
+	register void *b __asm("a6") = TlsBase;  \
+	register struct TlsPeerCertInfo *p0 __asm("a0") = (info);   \
+	__asm volatile ("jsr a6@(-174:W);" : "+r"(b) : "r"(p0) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+})
+
+#define TlsGetSessionInfo(conn, info)    \
+({  \
+	register void *b __asm("a6") = TlsBase;  \
+	register struct TlsConnection *p0 __asm("a0") = (conn);   \
+	register struct TlsSessionInfo *p1 __asm("a1") = (info);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-180:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+#define TlsSessionInfoFree(info)    \
+({  \
+	register void *b __asm("a6") = TlsBase;  \
+	register struct TlsSessionInfo *p0 __asm("a0") = (info);   \
+	__asm volatile ("jsr a6@(-186:W);" : "+r"(b) : "r"(p0) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+})
+
+#define TlsGetPeerCertChainCount(conn)    \
+({  \
+	register void *b __asm("a6") = TlsBase;  \
+	register struct TlsConnection *p0 __asm("a0") = (conn);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-192:W);" : "+r"(b), "=r"(r) : "r"(p0) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+#define TlsGetPeerCertChain(conn, index, info)    \
+({  \
+	register void *b __asm("a6") = TlsBase;  \
+	register struct TlsConnection *p0 __asm("a0") = (conn);   \
+	register ULONG p1 __asm("d0") = (index);   \
+	register struct TlsPeerCertInfo *p2 __asm("a1") = (info);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-198:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1), "r"(p2) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
 	r;   \
 })
 

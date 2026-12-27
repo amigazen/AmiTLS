@@ -170,11 +170,12 @@ TlsAttachSocket(conn, sock, hostname,
 
 | Feature | Support | Notes |
 |---------|---------|-------|
-| PEM CA bundle | ✅ Full | `ATBT_CA_BUNDLE_PATH`, `ATSA_CA_BUNDLE_PATH`, or `TlsLoadCABundle()` |
-| BearSSL `x509_minimal` chain verify | ✅ Full | Lazy-loaded shared trust cache per process |
-| Validation time | ✅ Full | Amiga `DateStamp()` mapped to BearSSL epoch |
+| PEM CA bundle | ✅ Full | `ATBT`/`ATSA` path, `TlsLoadCABundle()`, or default `Assets:Certs/` |
+| Chain verify | ✅ Full | Lazy-loaded shared trust cache per process |
+| Validation time | ✅ Full | Amiga `DateStamp()` (engine epoch mapping) |
 | Peer cert fields | ✅ Full | `TlsGetPeerCert()` → `TlsPeerCertFree()` |
-| Verify detail | ✅ Full | `TlsGetCertVerifyDetail()` after `ERROR_TLS_VERIFY` (BearSSL brerr) |
+| Cert inspector (v2) | ✅ Full (Mbed TLS) | `TlsGetPeerCertInfo` / chain / `TlsGetSessionInfo` |
+| Verify detail | ✅ Full | `TlsGetCertVerifyDetail()` after `ERROR_TLS_VERIFY` |
 | Hostname pin (strict CN/SAN) | ⚠️ Partial | BearSSL minimal SAN/CN matching; see Autodoc |
 | CRL / OCSP | ❌ | Not supported by BearSSL minimal |
 | `TlsAddTrustedCert()` | ❌ | Returns `ERROR_TLS_NOT_IMPLEMENTED`; use PEM bundle |
@@ -276,11 +277,12 @@ make -f makefile.ac                # 68020+ build -> obj-ac68020/amitls.library
 make -f makefile.ac CPU=68000      # 68000 build  -> obj-ac68000/amitls.library
 ```
 
-Assign `ACDIR:` to AC's source tree (the `src/ac` directory that holds the
-compiler as `src/ac` and its runtime sources in `src/crt`).  The NDK headers
-come from `INCLUDE:` and the Roadshow headers from `NETINCLUDE:`; A68k, ALink
-and `LIB:amiga.lib` must be available.  The output goes to `obj-ac<CPU>/`, so
-it never overwrites the VBCC build's `amitls.library`.
+Assign `AC:` to the AC distribution (`AC:C` holds AC, A68k and ALink, and
+`AC:lib/ac.lib` supplies the compiler helpers).  The NDK headers come from
+`INCLUDE:` and the Roadshow headers from `NETINCLUDE:`; `LIB:amiga.lib` must
+be available.  The output goes to `obj-ac<CPU>/`, so it never overwrites the
+VBCC build's `amitls.library`.  Override `ACLIB=` if `ac.lib` is not at
+`AC:lib/ac.lib`.
 
 A cross build from macOS or Linux uses the host AC and tools from
 `github/TCC/src/ac` (`make mac host-tools` there first):
@@ -329,6 +331,45 @@ The AC tree tests the configuration on a 680x0 emulator: Mbed TLS self-tests
 (`scripts/mbedtls_selftest.py --config amitlsst`) and real TLS 1.2 / 1.3
 handshakes against `openssl s_server` (`scripts/mbedtls_tls_test.py`), on 68000
 and 68020.
+
+### Alternative build: WARP (Mbed TLS as WebAssembly)
+
+`Source/lib_source/wasm_port/` builds the same `amitls.library` with Mbed TLS
+compiled to WebAssembly and run by `warp.library` version 50, which must be
+in `LIBS:`; without it `OpenLibrary("amitls.library")` fails.  Protocols,
+cipher suites, ALPN, timeouts and error details are those of the AC + Mbed TLS
+build.  There is no BearSSL version.
+
+The kernel is built on Linux with clang and `wasm-ld`, with
+[WARP](https://github.com/amigazen/Warp) checked out beside AmiTLS:
+
+```
+cd Source/lib_source/wasm_port
+make -f Makefile.host              # or WARP=<WARP>/Source
+```
+
+Then on the Amiga, in the same directory with `amitls.wasm` in it, SAS/C and
+`vasmm68k_mot` build the library:
+
+```
+smake
+smake install
+```
+
+| Path | Contents |
+|------|----------|
+| `atls_kernel.c`, `atls_krt.c`, `shim/`, `inc/` | The kernel, its runtime, and the C headers Mbed TLS needs |
+| `atls_kabi.h` | The calls between the two halves |
+| `atls_wasm.c`, `atls_wasm_trust.c`, `atls_wasm_entropy.c` | The 68k half: sockets and waiting, CA bundle files, random seed |
+
+What differs from the AC + Mbed TLS build:
+
+| Feature | WARP |
+|---------|------|
+| Concurrency | One Wasm context per connection, no library-wide lock; other tasks keep running during a handshake |
+| Memory | Each connection's context holds its own parsed CA bundle.  Up to two idle contexts are kept for later connections until the last program closes the library |
+| Speed | Depends on the `warp.library` engine, which may be an interpreter.  Compare builds with `ATlsTest -bench-only` |
+| `TlsGetCertVerifyDetail()` | A positive value outside `ERROR_TLS_VERIFY` is a `warp.library` error or trap code |
 
 ## Prerequisites / dependencies
 

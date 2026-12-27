@@ -36,6 +36,8 @@ LONG atls_x509_engine_init(AtlsX509Engine *eng, struct TlsContext *ctx,
 VOID atls_x509_engine_clear(AtlsX509Engine *eng);
 VOID atls_x509_engine_refresh_time(AtlsX509Engine *eng);
 BOOL atls_x509_engine_have_pkey(const AtlsX509Engine *eng);
+VOID atls_x509_engine_capture_peer(AtlsX509Engine *eng,
+    struct TlsConnection *conn);
 const br_x509_class **atls_x509_engine_vtable_ref(AtlsX509Engine *eng);
 
 #endif /* ATLS_X509_ENGINE_H */

@@ -27,13 +27,20 @@ amitls.library/TlsPeerCertFree
 amitls.library/TlsLoadCABundle
 amitls.library/TlsAddTrustedCert
 amitls.library/TlsClearTrustedCerts
+amitls.library/TlsGetPeerCertInfo
+amitls.library/TlsPeerCertInfoFree
+amitls.library/TlsGetSessionInfo
+amitls.library/TlsSessionInfoFree
+amitls.library/TlsGetPeerCertChainCount
+amitls.library/TlsGetPeerCertChain
 amitls.library/background                         amitls.library/background
 
    PURPOSE
 
-   amitls.library is an AmigaOS TLS client shared library wrapping BearSSL.
-   Applications hold opaque TlsContext and TlsConnection handles; BearSSL
-   engine structures, x509 contexts, and socket I/O buffers are never exposed.
+   amitls.library is an AmigaOS TLS client shared library (Mbed TLS AC build
+   or BearSSL VBCC build).  Applications hold opaque TlsContext and
+   TlsConnection handles; engine structures and socket I/O buffers are never
+   exposed.
 
    amitls does not perform DNS lookup, TCP connect(), or close() on sockets.
    The caller opens bsdsocket.library, connects a TCP socket, passes the fd
@@ -938,8 +945,9 @@ amitls.library/TlsClearTrustedCerts
        of TlsBaseTagsA().  Does not parse the file until a VERIFY_PEER
        handshake requires anchors.
 
-       amitls does not search for a default bundle — caller must supply a
-       path (e.g. Mozilla cacert.pem, RAM:mozilla.pem).
+       When ATBT/ATSA_CA_BUNDLE_PATH and TlsLoadCABundle() are unset, amitls
+       searches Assets:Certs/ (ATLS_DEFAULT_CA_DIR) for preferred names
+       (cacert.pem, ca-bundle.*) then any .pem/.crt/.cer/.der file.
 
    INPUTS
        path - STRPTR filesystem path to PEM CA file.
@@ -996,3 +1004,107 @@ amitls.library/TlsClearTrustedCerts
 
    SEE ALSO
        TlsLoadCABundle(), DisposeTlsContext()
+
+amitls.library/TlsGetPeerCertInfo               amitls.library/TlsGetPeerCertInfo
+
+   NAME
+       TlsGetPeerCertInfo -- Fill extended leaf certificate fields.  (V2)
+
+   SYNOPSIS
+       rc = TlsGetPeerCertInfo(conn, info);
+       D0                      A0    A1
+
+       LONG TlsGetPeerCertInfo(struct TlsConnection *conn,
+           struct TlsPeerCertInfo *info);
+
+   FUNCTION
+       After handshake, fills struct TlsPeerCertInfo for the leaf (chain
+       index 0): subject/issuer/CN/dates/serial, DNS SANs, signature and
+       public-key algorithms, key size, SHA-256 fingerprint, and a DER copy.
+       Free with TlsPeerCertInfoFree().  Equivalent to
+       TlsGetPeerCertChain(conn, 0, info).
+
+   RESULT
+       0, ERROR_TLS_INVALID_HANDLE, or ERROR_TLS_PROTOCOL.
+
+   SEE ALSO
+       TlsGetPeerCertChain(), TlsPeerCertInfoFree(), TlsGetPeerCert()
+
+amitls.library/TlsPeerCertInfoFree             amitls.library/TlsPeerCertInfoFree
+
+   NAME
+       TlsPeerCertInfoFree -- Free TlsPeerCertInfo strings and DER.  (V2)
+
+   SYNOPSIS
+       TlsPeerCertInfoFree(info);
+                           A0
+
+       VOID TlsPeerCertInfoFree(struct TlsPeerCertInfo *info);
+
+   SEE ALSO
+       TlsGetPeerCertInfo()
+
+amitls.library/TlsGetSessionInfo                 amitls.library/TlsGetSessionInfo
+
+   NAME
+       TlsGetSessionInfo -- Negotiated protocol, cipher, ALPN, SNI.  (V2)
+
+   SYNOPSIS
+       rc = TlsGetSessionInfo(conn, info);
+       D0                     A0    A1
+
+       LONG TlsGetSessionInfo(struct TlsConnection *conn,
+           struct TlsSessionInfo *info);
+
+   FUNCTION
+       After handshake, fills protocol version string, cipher suite name,
+       negotiated ALPN (if any), and the SNI hostname.  Free with
+       TlsSessionInfoFree().
+
+   SEE ALSO
+       TlsSessionInfoFree()
+
+amitls.library/TlsSessionInfoFree               amitls.library/TlsSessionInfoFree
+
+   NAME
+       TlsSessionInfoFree -- Free TlsSessionInfo strings.  (V2)
+
+   SYNOPSIS
+       TlsSessionInfoFree(info);
+                          A0
+
+       VOID TlsSessionInfoFree(struct TlsSessionInfo *info);
+
+amitls.library/TlsGetPeerCertChainCount   amitls.library/TlsGetPeerCertChainCount
+
+   NAME
+       TlsGetPeerCertChainCount -- Number of certificates in the peer chain. (V2)
+
+   SYNOPSIS
+       n = TlsGetPeerCertChainCount(conn);
+       D0                           A0
+
+       ULONG TlsGetPeerCertChainCount(struct TlsConnection *conn);
+
+   FUNCTION
+       Returns the peer certificate chain length after handshake (0 if none).
+       Index 0 is the leaf.  Full chain length requires the Mbed TLS build.
+
+amitls.library/TlsGetPeerCertChain             amitls.library/TlsGetPeerCertChain
+
+   NAME
+       TlsGetPeerCertChain -- Fill TlsPeerCertInfo for chain[index].  (V2)
+
+   SYNOPSIS
+       rc = TlsGetPeerCertChain(conn, index, info);
+       D0                       A0    D0     A1
+
+       LONG TlsGetPeerCertChain(struct TlsConnection *conn, ULONG index,
+           struct TlsPeerCertInfo *info);
+
+   FUNCTION
+       Same fields as TlsGetPeerCertInfo for the certificate at index.
+       Free with TlsPeerCertInfoFree().
+
+   SEE ALSO
+       TlsGetPeerCertChainCount(), TlsPeerCertInfoFree()

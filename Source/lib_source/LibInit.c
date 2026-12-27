@@ -54,10 +54,14 @@
 #define ATLS_STR(x) #x
 #define ATLS_CPU_TAG_STR ATLS_XSTR(ATLS_BUILD_CPU)
 
+#ifdef ATLS_ENGINE_WASM
+#define ATLS_BUILD_PROFILE " [" ATLS_CPU_TAG_STR " WARP Mbed TLS]"
+#else
 #define ATLS_BUILD_PROFILE " [" ATLS_CPU_TAG_STR "/" ATLS_OPT_TAG \
     " br-" ATLS_BR_OPT_TAG "/x509-" ATLS_BR_X509_OPT_TAG "]"
+#endif
 
-#define ATLSLIBVER  " 1.0 (23.6.2026)" ATLS_BUILD_PROFILE
+#define ATLSLIBVER  " 2.0 (" ATLS_BUILD_ID_STR ")" ATLS_BUILD_PROFILE
 
 const char ATLS_LibName[] = ATLSLIBNAME ".library";
 const char ATLS_LibID[]   = ATLSLIBNAME ATLSLIBVER;
@@ -131,6 +135,7 @@ L_CloseLibs(VOID)
 
     atls_free_str(TlsBase->atb_CABundlePath);
     TlsBase->atb_CABundlePath = NULL;
+    atls_default_ca_clear(TlsBase);
 
     atls_sync_proto_bases(TlsBase);
 }
@@ -164,6 +169,13 @@ struct MyDataInit DataTab = {
 };
 
 #ifdef __SASC
+/*
+ * The WARP build links through sc with NOCHECKABORT, and sc then puts
+ * DEFINE @__chkabort=@__dummy in the slink command file.  A definition here
+ * as well makes slink stop with "Multiply defined symbol".
+ */
+#ifndef ATLS_ENGINE_WASM
 void __regargs __chkabort(void) { }
+#endif
 void __regargs _CXBRK(void)     { }
 #endif

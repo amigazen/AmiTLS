@@ -64,4 +64,16 @@ VOID __ASM__ __SAVE_DS__ TlsClearTrustedCerts(__REG__(a6, struct AmiTlsBase *lib
 LONG __ASM__ __SAVE_DS__ TlsHandshake(__REG__(a0, struct TlsConnection *conn),
     __REG__(d0, ULONG timeout_secs), __REG__(a6, struct AmiTlsBase *libbase));
 
+LONG __ASM__ __SAVE_DS__ TlsGetPeerCertInfo(__REG__(a0, struct TlsConnection *conn),
+    __REG__(a1, struct TlsPeerCertInfo *info), __REG__(a6, struct AmiTlsBase *libbase));
+VOID __ASM__ __SAVE_DS__ TlsPeerCertInfoFree(__REG__(a0, struct TlsPeerCertInfo *info));
+LONG __ASM__ __SAVE_DS__ TlsGetSessionInfo(__REG__(a0, struct TlsConnection *conn),
+    __REG__(a1, struct TlsSessionInfo *info), __REG__(a6, struct AmiTlsBase *libbase));
+VOID __ASM__ __SAVE_DS__ TlsSessionInfoFree(__REG__(a0, struct TlsSessionInfo *info));
+ULONG __ASM__ __SAVE_DS__ TlsGetPeerCertChainCount(
+    __REG__(a0, struct TlsConnection *conn));
+LONG __ASM__ __SAVE_DS__ TlsGetPeerCertChain(__REG__(a0, struct TlsConnection *conn),
+    __REG__(d0, ULONG index), __REG__(a1, struct TlsPeerCertInfo *info),
+    __REG__(a6, struct AmiTlsBase *libbase));
+
 #endif /* AMITLS_FUNCS_H */
